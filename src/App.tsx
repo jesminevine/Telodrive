@@ -624,9 +624,15 @@ export default function App() {
                 encrypted: false,
               });
             } else if (useDirectBrowser && directSession && !browserDirectDisabled) {
+              let directRes: {
+                ok: true;
+                telegramMessageId: number;
+                size: number;
+                sha256: string;
+              } | null = null;
               try {
                 const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
-                const directRes = await directBrowserUploadChunk({
+                directRes = await directBrowserUploadChunk({
                   apiId: directSession.apiId!,
                   apiHash: directSession.apiHash!,
                   sessionString: directSession.sessionString!,
@@ -640,15 +646,9 @@ export default function App() {
                     emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
                   },
                 });
-                await api.registerUploadedChunk(init.uploadId, i, {
-                  size: directRes.size,
-                  sha256: directRes.sha256,
-                  telegramMessageId: directRes.telegramMessageId,
-                  encrypted: false,
-                });
               } catch (directErr) {
                 console.warn('Direct browser WSS upload failed, falling back to server relay:', directErr);
-                // Fallback seamlessly to Render streaming relay if browser WSS is blocked
+                // Fallback seamlessly to Render streaming relay only if uploading to Telegram failed
                 browserDirectDisabled = true;
                 await api.uploadChunk(
                   init.uploadId,
@@ -660,6 +660,26 @@ export default function App() {
                     emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
                   }
                 );
+              }
+              if (directRes) {
+                // Chunk is already stored in Telegram! Retry metadata registration separately so we never re-upload.
+                let regErr: unknown = null;
+                for (let attempt = 0; attempt < 3; attempt += 1) {
+                  try {
+                    await api.registerUploadedChunk(init.uploadId, i, {
+                      size: directRes.size,
+                      sha256: directRes.sha256,
+                      telegramMessageId: directRes.telegramMessageId,
+                      encrypted: false,
+                    });
+                    regErr = null;
+                    break;
+                  } catch (e) {
+                    regErr = e;
+                    if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+                  }
+                }
+                if (regErr) throw regErr;
               }
             } else {
               await api.uploadChunk(

@@ -86,6 +86,20 @@ async function computeSha256Prefix(bytes: Uint8Array): Promise<string> {
   return '';
 }
 
+async function resolvePeer(client: TelegramClient, channelId: string) {
+  const peer = `-100${String(channelId).replace(/^-100/, '')}`;
+  try {
+    return await client.getInputEntity(peer);
+  } catch {
+    try {
+      await client.getDialogs({ limit: 100 });
+    } catch {
+      // Ignore
+    }
+    return client.getInputEntity(peer);
+  }
+}
+
 export async function directBrowserUploadChunk(opts: {
   apiId: number;
   apiHash: string;
@@ -122,13 +136,13 @@ export async function directBrowserUploadChunk(opts: {
     totalChunks === 1
       ? fileName
       : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
-  const peer = `-100${String(channelId).replace(/^-100/, '')}`;
   const caption =
     totalChunks === 1
       ? fileName
       : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
 
   const clients = await getClientPool(apiId, apiHash, sessionString);
+  const resolvedPeer = await resolvePeer(clients[0], channelId);
   let nextPart = 0;
   let bytesUploaded = 0;
   let lastProgressEmit = 0;
@@ -199,7 +213,7 @@ export async function directBrowserUploadChunk(opts: {
       ? new Api.InputFileBig({ id: fileId, parts: partCount, name: partName })
       : new Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: '' });
 
-    const sent = await clients[0].sendFile(peer, {
+    const sent = await clients[0].sendFile(resolvedPeer, {
       file: inputFile,
       forceDocument: totalChunks > 1,
       caption,

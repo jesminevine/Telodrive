@@ -85,6 +85,20 @@ function readSlice(fd, offset, length) {
   });
 }
 
+async function resolvePeer(client, channelId) {
+  const peer = `-100${String(channelId).replace(/^-100/, '')}`;
+  try {
+    return await client.getInputEntity(peer);
+  } catch {
+    try {
+      await client.getDialogs({ limit: 100 });
+    } catch {
+      // Ignore
+    }
+    return client.getInputEntity(peer);
+  }
+}
+
 /**
  * High-speed multi-connection sliding-window MTProto uploader.
  * - Opens 4 independent native TCP sockets to Telegram
@@ -124,7 +138,6 @@ export async function directUploadChunk(opts, onProgress) {
     totalChunks === 1
       ? fileName
       : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
-  const peer = `-100${String(channelId).replace(/^-100/, '')}`;
   const caption =
     totalChunks === 1
       ? fileName
@@ -132,6 +145,7 @@ export async function directUploadChunk(opts, onProgress) {
 
   const sha256Promise = hashFileRange(filePath, actualStart, actualSize);
   const clients = await getClientPool(apiId, apiHash, sessionString);
+  const resolvedPeer = await resolvePeer(clients[0], channelId);
   const fd = fs.openSync(filePath, 'r');
 
   let nextPart = 0;
@@ -198,7 +212,7 @@ export async function directUploadChunk(opts, onProgress) {
       ? new Api.InputFileBig({ id: fileId, parts: partCount, name: partName })
       : new Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: '' });
 
-    const sent = await clients[0].sendFile(peer, {
+    const sent = await clients[0].sendFile(resolvedPeer, {
       file: inputFile,
       forceDocument: totalChunks > 1,
       caption,

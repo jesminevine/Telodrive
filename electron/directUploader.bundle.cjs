@@ -36214,6 +36214,18 @@ function readSlice(fd, offset, length) {
     });
   });
 }
+async function resolvePeer(client, channelId) {
+  const peer = `-100${String(channelId).replace(/^-100/, "")}`;
+  try {
+    return await client.getInputEntity(peer);
+  } catch {
+    try {
+      await client.getDialogs({ limit: 100 });
+    } catch {
+    }
+    return client.getInputEntity(peer);
+  }
+}
 async function directUploadChunk(opts, onProgress) {
   const {
     apiId,
@@ -36241,10 +36253,10 @@ async function directUploadChunk(opts, onProgress) {
   const partCount = Math.ceil(actualSize / PART_SIZE);
   const fileId = generateRandomBigInt();
   const partName = totalChunks === 1 ? fileName : `${fileName}.part${String(chunkIndex).padStart(4, "0")}`;
-  const peer = `-100${String(channelId).replace(/^-100/, "")}`;
   const caption = totalChunks === 1 ? fileName : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
   const sha256Promise = hashFileRange(filePath, actualStart, actualSize);
   const clients = await getClientPool(apiId, apiHash, sessionString);
+  const resolvedPeer = await resolvePeer(clients[0], channelId);
   const fd = import_fs.default.openSync(filePath, "r");
   let nextPart = 0;
   let bytesUploaded = 0;
@@ -36299,7 +36311,7 @@ async function directUploadChunk(opts, onProgress) {
     await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
     const sha256 = await sha256Promise;
     const inputFile = isLarge ? new import_telegram.Api.InputFileBig({ id: fileId, parts: partCount, name: partName }) : new import_telegram.Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: "" });
-    const sent = await clients[0].sendFile(peer, {
+    const sent = await clients[0].sendFile(resolvedPeer, {
       file: inputFile,
       forceDocument: totalChunks > 1,
       caption
