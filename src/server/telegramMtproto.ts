@@ -691,7 +691,8 @@ export async function uploadChunkViaMtproto(
   totalChunks: number,
   data: Buffer,
   encrypted = false,
-  localFilePath?: string
+  localFilePath?: string,
+  fileSize?: number
 ): Promise<{ messageId: number }> {
   if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
     throw new Error('Telegram account is not linked.');
@@ -706,9 +707,10 @@ export async function uploadChunkViaMtproto(
       : totalChunks === 1
         ? fileName
         : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
+    const totalLength = typeof fileSize === 'number' && fileSize >= 0 ? fileSize : data.length;
     const customFile = localFilePath
-      ? new CustomFile(partName, data.length, localFilePath)
-      : new CustomFile(partName, data.length, '', data);
+      ? new CustomFile(partName, totalLength, localFilePath)
+      : new CustomFile(partName, totalLength, '', data);
     const peer = `-100${channelId.replace(/^-100/, '')}`;
     const caption = encrypted
       ? `TeloDrive encrypted chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`

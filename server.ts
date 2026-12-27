@@ -2187,6 +2187,126 @@ async function startServer(): Promise<void> {
     }
   );
 
+  // Streaming sub-part upload (<=16 MB per HTTP request) so 128-330 MB chunks never spike Render RAM
+  app.put(
+    '/api/files/upload/:uploadId/chunk/:index/part/:partIndex',
+    requireAuth,
+    express.raw({ type: 'application/octet-stream', limit: '24mb' }),
+    (req, res) => {
+      const uploads = loadUploads();
+      const upload = uploads[req.params.uploadId];
+      if (!upload) {
+        res.status(404).json({ error: 'Upload session not found.' });
+        return;
+      }
+      const index = Number(req.params.index);
+      const partIndex = Number(req.params.partIndex);
+      if (!Number.isInteger(index) || index < 0 || index >= upload.totalChunks) {
+        res.status(400).json({ error: 'Invalid chunk index.' });
+        return;
+      }
+      if (!Number.isInteger(partIndex) || partIndex < 0) {
+        res.status(400).json({ error: 'Invalid part index.' });
+        return;
+      }
+      const partBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const localFile = `${upload.id}_${index}.chunk`;
+      const targetPath = safeChunkPath(localFile);
+      if (partIndex === 0) {
+        fs.writeFileSync(targetPath, partBuf);
+      } else {
+        fs.appendFileSync(targetPath, partBuf);
+      }
+      res.json({ ok: true, index, partIndex, receivedBytes: partBuf.length });
+    }
+  );
+
+  app.post('/api/files/upload/:uploadId/chunk/:index/commit', requireAuth, async (req, res) => {
+    const uploads = loadUploads();
+    const upload = uploads[req.params.uploadId];
+    if (!upload) {
+      res.status(404).json({ error: 'Upload session not found.' });
+      return;
+    }
+    const index = Number(req.params.index);
+    if (!Number.isInteger(index) || index < 0 || index >= upload.totalChunks) {
+      res.status(400).json({ error: 'Invalid chunk index.' });
+      return;
+    }
+    const localFile = `${upload.id}_${index}.chunk`;
+    const targetPath = safeChunkPath(localFile);
+    if (!fs.existsSync(targetPath)) {
+      res.status(400).json({ error: `Chunk ${index + 1} data not found on server.` });
+      return;
+    }
+
+    const stat = fs.statSync(targetPath);
+    const rawSize = stat.size;
+    const startByte = index * upload.chunkSize;
+    const endByte = startByte + rawSize - 1;
+
+    // Stream SHA-256 without loading the full chunk into RAM
+    const hash = crypto.createHash('sha256');
+    await new Promise<void>((resolve, reject) => {
+      const rs = fs.createReadStream(targetPath);
+      rs.on('data', (d) => hash.update(d));
+      rs.on('end', () => resolve());
+      rs.on('error', reject);
+    });
+    const sha256 = hash.digest('hex').slice(0, 16);
+
+    const tg = getRawTelegramConfig();
+    const shouldEncrypt = Boolean(tg.encryptUploads);
+    let uploadPath = targetPath;
+    let uploadSize = rawSize;
+
+    if (shouldEncrypt) {
+      // Only buffer into memory when AES-256 encryption is explicitly enabled
+      const rawBuf = fs.readFileSync(targetPath);
+      const encBuf = encryptChunkBuffer(rawBuf);
+      fs.writeFileSync(targetPath, encBuf);
+      uploadSize = encBuf.length;
+    }
+
+    const chunkMeta: FileChunk = {
+      index,
+      startByte,
+      endByte,
+      size: rawSize,
+      backend: 'local_vault',
+      localFile,
+      sha256,
+      encrypted: shouldEncrypt,
+    };
+
+    if (tg.mtproto?.sessionString && tg.mtproto?.activeChannel?.id) {
+      try {
+        const mtResult = await uploadChunkViaMtproto(
+          tg.mtproto,
+          tg.mtproto.activeChannel.id,
+          upload.fileName,
+          index,
+          upload.totalChunks,
+          Buffer.alloc(0),
+          shouldEncrypt,
+          uploadPath,
+          uploadSize
+        );
+        chunkMeta.backend = 'telegram_mtproto';
+        chunkMeta.telegramMessageId = mtResult.messageId;
+      } catch (err) {
+        res.status(502).json({
+          error: `Telegram channel upload failed on chunk ${index + 1}: ${(err as Error).message}`,
+        });
+        return;
+      }
+    }
+
+    upload.chunks[String(index)] = chunkMeta;
+    saveUploads(uploads);
+    res.json({ ok: true, index, chunk: chunkMeta });
+  });
+
   app.post('/api/files/upload/:uploadId/complete', requireAuth, (req, res) => {
     const uploads = loadUploads();
     const upload = uploads[req.params.uploadId];
@@ -2522,7 +2642,7 @@ async function startServer(): Promise<void> {
       releaseNotes?: string;
       apkUrl?: string;
     }>(ANDROID_VERSION_PATH, {
-      versionName: '1.1.12',
+      versionName: '1.0.1',
       versionCode: 14,
       releaseNotes: 'Latest TeloDrive Android build.',
     });
@@ -2530,7 +2650,7 @@ async function startServer(): Promise<void> {
     const stat = exists ? fs.statSync(ANDROID_APK_PATH) : null;
     const remoteUrl = versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`;
     res.json({
-      latestVersion: versionInfo.versionName || '1.1.12',
+      latestVersion: versionInfo.versionName || '1.0.1',
       latestVersionCode: Number(versionInfo.versionCode) || 14,
       releaseNotes: versionInfo.releaseNotes || 'Latest TeloDrive Android build.',
       apkAvailable: true,
@@ -2582,7 +2702,7 @@ async function startServer(): Promise<void> {
       releaseNotes?: string;
       exeUrl?: string;
     }>(WINDOWS_VERSION_PATH, {
-      version: '1.1.12',
+      version: '1.0.1',
       versionCode: 14,
       releaseNotes: 'Latest TeloDrive Windows release.',
     });
@@ -2590,7 +2710,7 @@ async function startServer(): Promise<void> {
     const stat = exists ? fs.statSync(WINDOWS_EXE_PATH) : null;
     const remoteUrl = meta.exeUrl || `${GITHUB_RELEASE_BASE}/TeloDrive-Setup.exe`;
     res.json({
-      latestVersion: meta.version || '1.1.12',
+      latestVersion: meta.version || '1.0.1',
       latestVersionCode: Number(meta.versionCode || 14),
       releaseNotes: meta.releaseNotes || '',
       exeAvailable: true,

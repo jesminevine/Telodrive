@@ -1,5 +1,5 @@
 {
-  "version": "1.1.12",
+  "version": "1.0.1",
   "versionCode": 14,
-  "releaseNotes": "Connected to live cloud server (Render + Vercel), WinFsp/rclone drive mount, auto-start, and in-app updates."
+  "releaseNotes": "TeloDrive v1.0.1 — Live cloud server (Render + Vercel), 128 MB default chunk size, WinFsp/rclone drive mount, auto-start, and in-app updates."
 }

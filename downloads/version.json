@@ -1,5 +1,5 @@
 {
-  "versionName": "1.1.12",
+  "versionName": "1.0.1",
   "versionCode": 14,
-  "releaseNotes": "Connected to live cloud server (Render + Vercel), Google Drive photo viewer, and restricted share-link support."
+  "releaseNotes": "TeloDrive v1.0.1 — Live cloud server (Render + Vercel), 128 MB default chunk size, Google Drive photo viewer, and restricted share-link support."
 }

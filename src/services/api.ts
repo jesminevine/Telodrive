@@ -322,6 +322,66 @@ export const api = {
     }),
 
   uploadChunk: async (uploadId: string, index: number, data: Blob, signal?: AbortSignal) => {
+    const SUB_PART_BYTES = 16 * 1024 * 1024; // 16 MB max per HTTP request (safe on Render Free tier)
+
+    // For large chunks (>16 MB), stream in 16 MB sub-parts and commit on disk before sending to Telegram
+    if (data.size > SUB_PART_BYTES) {
+      const totalParts = Math.ceil(data.size / SUB_PART_BYTES);
+      for (let p = 0; p < totalParts; p += 1) {
+        const start = p * SUB_PART_BYTES;
+        const end = Math.min(data.size, start + SUB_PART_BYTES);
+        const slice = data.slice(start, end);
+
+        let lastErr: Error | null = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
+            if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
+            const res = await fetch(
+              resolveApiUrl(
+                `/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/part/${p}?totalParts=${totalParts}`
+              ),
+              {
+                method: 'PUT',
+                headers,
+                body: slice,
+                signal,
+              }
+            );
+            if (!res.ok) {
+              const body = (await res.json().catch(() => ({}))) as { error?: string };
+              throw new Error(body.error || `Chunk ${index + 1} part ${p + 1}/${totalParts} failed (${res.status})`);
+            }
+            lastErr = null;
+            break;
+          } catch (err) {
+            if (signal?.aborted) throw err;
+            lastErr = err as Error;
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+            }
+          }
+        }
+        if (lastErr) throw lastErr;
+      }
+
+      const commitHeaders = new Headers({ 'Content-Type': 'application/json' });
+      if (sessionToken) commitHeaders.set('Authorization', `Bearer ${sessionToken}`);
+      const commitRes = await fetch(
+        resolveApiUrl(`/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/commit`),
+        {
+          method: 'POST',
+          headers: commitHeaders,
+          signal,
+        }
+      );
+      if (!commitRes.ok) {
+        const body = (await commitRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || `Chunk ${index + 1} commit failed (${commitRes.status})`);
+      }
+      return commitRes.json();
+    }
+
     const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
     if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
     const res = await fetch(
