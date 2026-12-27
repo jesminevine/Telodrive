@@ -1,0 +1,200 @@
+const APP_LOCK_KEY = 'telocrate-mobile-app-lock';
+const APP_LOCK_PIN_KEY = 'telocrate-mobile-app-pin';
+const DEVICE_ACCOUNTS_KEY = 'telocrate-device-account-ids';
+const SERVER_URL_KEY = 'telocrate-server-url';
+export const DEFAULT_LAN_SERVER_URL = 'http://192.168.0.188:3000';
+export const APP_VERSION = '1.1.11';
+export const APP_VERSION_CODE = 13;
+
+export function isNativeApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
+  };
+  if (typeof w.Capacitor?.isNativePlatform === 'function') {
+    return w.Capacitor.isNativePlatform();
+  }
+  const proto = window.location?.protocol || '';
+  return proto === 'capacitor:' || proto === 'ionic:';
+}
+
+export function isDesktopApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as {
+    __TELODRIVE_DESKTOP__?: { isDesktop?: boolean };
+  };
+  return Boolean(w.__TELODRIVE_DESKTOP__?.isDesktop);
+}
+
+export function isMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.matchMedia?.('(max-width: 767px)').matches ?? false;
+}
+
+export function isAppLockEnabled(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(APP_LOCK_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setAppLockEnabled(enabled: boolean): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(APP_LOCK_KEY, enabled ? 'true' : 'false');
+    if (!enabled) {
+      window.localStorage.removeItem(APP_LOCK_PIN_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function hashPin(pin: string): string {
+  // Deterministic salted hash that works in both HTTP and HTTPS WebViews
+  const input = `telodrive-pin-v1:${pin}`;
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function isValidAppPin(pin: string): boolean {
+  return /^\d{4,6}$/.test(pin);
+}
+
+export function hasAppLockPin(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return Boolean(window.localStorage.getItem(APP_LOCK_PIN_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function setAppLockPin(pin: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(APP_LOCK_PIN_KEY, hashPin(pin));
+    window.localStorage.setItem(APP_LOCK_KEY, 'true');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function verifyAppLockPin(pin: string): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    const saved = window.localStorage.getItem(APP_LOCK_PIN_KEY);
+    if (!saved) return false;
+    return saved === hashPin(pin);
+  } catch {
+    return false;
+  }
+}
+
+export function getConfiguredServerUrl(): string {
+  try {
+    if (typeof window === 'undefined') return '';
+    const saved = (window.localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '');
+    if (saved) return saved;
+    return isNativeApp() || isDesktopApp() ? DEFAULT_LAN_SERVER_URL : '';
+  } catch {
+    return isNativeApp() || isDesktopApp() ? DEFAULT_LAN_SERVER_URL : '';
+  }
+}
+
+export function setConfiguredServerUrl(url: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const clean = url.trim().replace(/\/+$/, '');
+    if (clean) {
+      window.localStorage.setItem(SERVER_URL_KEY, clean);
+    } else {
+      window.localStorage.removeItem(SERVER_URL_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getDeviceAccountIds(): string[] {
+  try {
+    if (typeof window === 'undefined') return [];
+    const raw = window.localStorage.getItem(DEVICE_ACCOUNTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((x) => String(x)).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function addDeviceAccountId(id: string | number | null | undefined): void {
+  if (!id) return;
+  try {
+    if (typeof window === 'undefined') return;
+    const str = String(id).trim();
+    if (!str) return;
+    const current = getDeviceAccountIds();
+    if (!current.includes(str)) {
+      window.localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify([...current, str]));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getEnvApiBaseUrl(): string {
+  try {
+    const raw = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_API_BASE_URL;
+    return (raw || '').trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function extractShareToken(raw: string): string | null {
+  const input = raw.trim();
+  if (!input) return null;
+  try {
+    const parsed = new URL(input);
+    const param = parsed.searchParams.get('share');
+    if (param && param.trim()) return param.trim();
+    const match = parsed.pathname.match(/\/api\/share\/([^/?#]+)/);
+    if (match && match[1]) return decodeURIComponent(match[1]);
+  } catch {
+    // Not a full URL — try query/path patterns or raw token
+    const qMatch = input.match(/[?&]share=([^&#\s]+)/);
+    if (qMatch && qMatch[1]) return decodeURIComponent(qMatch[1]);
+    const pMatch = input.match(/\/api\/share\/([^/?#\s]+)/);
+    if (pMatch && pMatch[1]) return decodeURIComponent(pMatch[1]);
+  }
+  if (/^[a-zA-Z0-9_-]{6,64}$/.test(input)) return input;
+  return null;
+}
+
+export function resolveApiUrl(path: string): string {
+  if (!path.startsWith('/')) return path;
+  if (isNativeApp()) {
+    const base = getConfiguredServerUrl();
+    return base ? `${base}${path}` : path;
+  }
+  const envBase = getEnvApiBaseUrl();
+  if (envBase) return `${envBase}${path}`;
+  if (isDesktopApp()) {
+    const base = getConfiguredServerUrl() || DEFAULT_LAN_SERVER_URL;
+    return base ? `${base}${path}` : path;
+  }
+  return path;
+}

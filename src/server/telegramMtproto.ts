@@ -1,0 +1,732 @@
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import QRCode from 'qrcode';
+import { Api, TelegramClient } from 'telegram';
+import { computeCheck } from 'telegram/Password.js';
+import { StringSession } from 'telegram/sessions/index.js';
+import { CustomFile } from 'telegram/client/uploads.js';
+import {
+  DEFAULT_CHANNEL_BASE,
+  computeNextChannelName,
+  findMatchingChannels,
+  hasExactChannelConflict,
+  isValidPhoneNumber,
+  normalizePhoneNumber,
+} from '../utils/channelNaming.ts';
+import type {
+  TelegramAccountSummary,
+  TelegramChannelCheckResult,
+  TelegramChannelInfo,
+} from '../types/drive.ts';
+
+// Fix GramJS 2.26 MTProto DH bug: Authenticator.doAuthentication uses getByteArray(gab),
+// which strips leading 0x00 bytes when g_a^b mod p < 2^2040 (~1/256 handshakes), causing
+// a wrong auth_key SHA-1 auxHash and "SecurityError: Step 3 invalid new nonce hash".
+const require = createRequire(import.meta.url);
+const GRAMJS_PATCH_SYMBOL = Symbol.for('TeloDrive.gramjs.authkey_patch');
+
+function ensureGramJsAuthPatch(): void {
+  const g = globalThis as Record<symbol, boolean | undefined>;
+  if (g[GRAMJS_PATCH_SYMBOL]) return;
+  g[GRAMJS_PATCH_SYMBOL] = true;
+
+  try {
+    const { AuthKey } = require('telegram/crypto/AuthKey.js') as {
+      AuthKey: { prototype: { setKey: (value: unknown) => Promise<void> } };
+    };
+    const origSetKey = AuthKey.prototype.setKey;
+    AuthKey.prototype.setKey = async function patchedSetKey(value: unknown) {
+      if (Buffer.isBuffer(value) && value.length > 0 && value.length < 256) {
+        const padded = Buffer.alloc(256);
+        value.copy(padded, 256 - value.length);
+        return origSetKey.call(this, padded);
+      }
+      return origSetKey.call(this, value);
+    };
+
+    const authenticator = require('telegram/network/Authenticator.js') as {
+      doAuthentication: (sender: unknown, log: unknown) => Promise<unknown>;
+    };
+    const origDoAuth = authenticator.doAuthentication;
+    authenticator.doAuthentication = async function patchedDoAuthentication(sender, log) {
+      const maxAttempts = 3;
+      let lastErr: unknown;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          return await origDoAuth(sender, log);
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err || '');
+          const isRetryableDh =
+            /invalid new nonce hash|DhGenRetry|invalid.*nonce from server/i.test(msg);
+          if (!isRetryableDh || attempt === maxAttempts) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr;
+    };
+  } catch {
+    // Do not block startup if GramJS internal module layout changes in a future version
+  }
+}
+
+ensureGramJsAuthPatch();
+
+export interface StoredMtprotoConfig {
+  apiId?: number;
+  apiHash?: string;
+  sessionString?: string;
+  account?: TelegramAccountSummary | null;
+  activeChannel?: TelegramChannelInfo | null;
+  channelChoiceResolved?: boolean;
+}
+
+export interface ExistingChannelState {
+  accountId?: string | null;
+  activeChannel?: TelegramChannelInfo | null;
+  channelChoiceResolved?: boolean;
+}
+
+async function resolveChannelCheckForAuth(
+  client: TelegramClient,
+  account: TelegramAccountSummary,
+  baseChannelName: string,
+  existing?: ExistingChannelState
+): Promise<TelegramChannelCheckResult> {
+  const sameOwner =
+    Boolean(existing?.accountId) && String(existing?.accountId) === String(account.id);
+  if (sameOwner && existing?.activeChannel?.id) {
+    return {
+      status: 'selected',
+      activeChannel: existing.activeChannel,
+      matchingChannels: [existing.activeChannel],
+      suggestedNextName: baseChannelName,
+    };
+  }
+  return evaluateChannelsAfterLogin(client, baseChannelName, true);
+}
+
+interface PendingAuthFlow {
+  id: string;
+  mode: 'qr' | 'phone';
+  client: TelegramClient;
+  apiId: number;
+  apiHash: string;
+  phoneNumber?: string;
+  phoneCodeHash?: string;
+  createdAt: number;
+  expiresAt: number;
+  needs2FA: boolean;
+  inFlight: boolean;
+}
+
+const FLOW_TTL_MS = 5 * 60 * 1000;
+const MAX_PENDING_FLOWS = 4;
+const pendingFlows = new Map<string, PendingAuthFlow>();
+
+async function destroyClientSafely(client: TelegramClient): Promise<void> {
+  try {
+    (client as unknown as { _destroyed?: boolean })._destroyed = true;
+    await Promise.race([
+      client.destroy(),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500).unref()),
+    ]);
+  } catch {
+    try {
+      await client.disconnect();
+    } catch {
+      // Ignore disconnect errors on already-closed Telegram sockets
+    }
+  }
+}
+
+function cleanupExpiredFlows(): void {
+  const now = Date.now();
+  for (const [id, flow] of pendingFlows.entries()) {
+    if (now > flow.expiresAt) {
+      pendingFlows.delete(id);
+      void destroyClientSafely(flow.client);
+    }
+  }
+  // Bound active temporary clients so repeated refreshes never leak sockets
+  if (pendingFlows.size > MAX_PENDING_FLOWS) {
+    const oldest = [...pendingFlows.values()].sort((a, b) => a.createdAt - b.createdAt);
+    while (pendingFlows.size > MAX_PENDING_FLOWS && oldest.length > 0) {
+      const target = oldest.shift()!;
+      pendingFlows.delete(target.id);
+      void destroyClientSafely(target.client);
+    }
+  }
+}
+
+const flowCleanupTimer = setInterval(cleanupExpiredFlows, 30_000);
+flowCleanupTimer.unref?.();
+
+function isTelegramTimeoutError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /\bTIMEOUT\b/i.test(msg);
+}
+
+export function maskPhone(phone?: string | null): string | null {
+  if (!phone) return null;
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 4) return '••••';
+  return `+${digits.slice(0, 2)} •••• ${digits.slice(-4)}`;
+}
+
+function summarizeUser(user: Api.User): TelegramAccountSummary & { phone?: string | null } {
+  const digits = (user.phone || '').replace(/\D/g, '');
+  return {
+    id: String(user.id),
+    firstName: user.firstName || 'Telegram',
+    lastName: user.lastName || undefined,
+    username: user.username || null,
+    phoneMasked: maskPhone(user.phone || null),
+    phone: digits || null,
+  };
+}
+
+function createTempClient(apiId: number, apiHash: string, sessionString = ''): TelegramClient {
+  const client = new TelegramClient(new StringSession(sessionString), apiId, apiHash, {
+    connectionRetries: 3,
+    retryDelay: 800,
+    autoReconnect: false,
+    useWSS: true,
+    timeout: 20,
+  });
+  // Short-lived auth/upload/inspect clients never subscribe to real-time updates.
+  // Disabling GramJS's background PingDelayDisconnect _updateLoop stops spurious
+  // "Error: TIMEOUT" stderr logs and zombie reconnects during QR waits or teardown.
+  (client as unknown as { _loopStarted?: boolean })._loopStarted = true;
+  return client;
+}
+
+async function listUserChannels(client: TelegramClient): Promise<TelegramChannelInfo[]> {
+  const dialogs = await client.getDialogs({ limit: 200 });
+  const channels: TelegramChannelInfo[] = [];
+  for (const dialog of dialogs) {
+    const entity = dialog.entity;
+    if (entity instanceof Api.Channel && !entity.megagroup) {
+      channels.push({
+        id: String(entity.id),
+        title: entity.title || 'Untitled channel',
+        isPrivate: !entity.username,
+        participantCount: entity.participantsCount ?? undefined,
+      });
+    }
+  }
+  return channels;
+}
+
+export async function createPrivateChannel(
+  client: TelegramClient,
+  title: string
+): Promise<TelegramChannelInfo> {
+  const cleanTitle = title.trim() || DEFAULT_CHANNEL_BASE;
+  const result = (await client.invoke(
+    new Api.channels.CreateChannel({
+      title: cleanTitle,
+      about: 'Private TeloDrive unlimited cloud storage vault',
+      broadcast: true,
+      megagroup: false,
+    })
+  )) as Api.Updates;
+
+  const created = result.chats?.find((c): c is Api.Channel => c instanceof Api.Channel);
+  if (!created) {
+    throw new Error('Telegram did not return the newly created channel.');
+  }
+
+  return {
+    id: String(created.id),
+    title: created.title || cleanTitle,
+    isPrivate: true,
+    participantCount: 1,
+  };
+}
+
+async function evaluateChannelsAfterLogin(
+  client: TelegramClient,
+  baseName = DEFAULT_CHANNEL_BASE,
+  autoCreateIfMissing = true
+): Promise<TelegramChannelCheckResult> {
+  const allChannels = await listUserChannels(client);
+  const matching = findMatchingChannels(allChannels, baseName);
+  const exact = hasExactChannelConflict(matching, baseName);
+  const suggestedNextName = computeNextChannelName(
+    matching.map((m) => m.title),
+    baseName
+  );
+
+  if (exact) {
+    return {
+      status: 'conflict',
+      existingChannel: exact,
+      matchingChannels: matching,
+      suggestedNextName,
+    };
+  }
+
+  if (autoCreateIfMissing && matching.length === 0) {
+    const created = await createPrivateChannel(client, baseName);
+    return {
+      status: 'auto_created',
+      activeChannel: created,
+      matchingChannels: [created],
+      suggestedNextName: computeNextChannelName([created.title], baseName),
+    };
+  }
+
+  // Only numbered variants exist (e.g. teledrive 1) or autoCreate disabled
+  if (autoCreateIfMissing) {
+    const created = await createPrivateChannel(client, baseName);
+    return {
+      status: 'auto_created',
+      activeChannel: created,
+      matchingChannels: [...matching, created],
+      suggestedNextName: computeNextChannelName(
+        [...matching.map((m) => m.title), created.title],
+        baseName
+      ),
+    };
+  }
+
+  return {
+    status: 'conflict',
+    existingChannel: matching[0] ?? null,
+    matchingChannels: matching,
+    suggestedNextName,
+  };
+}
+
+export async function startQrAuthFlow(
+  apiId: number,
+  apiHash: string
+): Promise<{
+  flowId: string;
+  qrDataUrl: string;
+  loginUrl: string;
+  expiresAt: number;
+}> {
+  cleanupExpiredFlows();
+  const client = createTempClient(apiId, apiHash);
+  try {
+    await client.connect();
+
+    const tokenResult = await client.invoke(
+      new Api.auth.ExportLoginToken({
+        apiId,
+        apiHash,
+        exceptIds: [],
+      })
+    );
+
+    if (!(tokenResult instanceof Api.auth.LoginToken)) {
+      await destroyClientSafely(client);
+      throw new Error('Could not obtain a QR login token from Telegram.');
+    }
+
+    const tokenB64 = Buffer.from(tokenResult.token).toString('base64url');
+    const loginUrl = `tg://login?token=${tokenB64}`;
+    const qrDataUrl = await QRCode.toDataURL(loginUrl, {
+      margin: 2,
+      width: 280,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    });
+
+    const flowId = crypto.randomUUID();
+    const expiresAt = Date.now() + FLOW_TTL_MS;
+    pendingFlows.set(flowId, {
+      id: flowId,
+      mode: 'qr',
+      client,
+      apiId,
+      apiHash,
+      createdAt: Date.now(),
+      expiresAt,
+      needs2FA: false,
+      inFlight: false,
+    });
+    cleanupExpiredFlows();
+
+    return { flowId, qrDataUrl, loginUrl, expiresAt };
+  } catch (err) {
+    await destroyClientSafely(client);
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Connection to Telegram timed out. Please try refreshing the QR code.');
+    }
+    throw err;
+  }
+}
+
+export async function pollQrAuthFlow(
+  flowId: string,
+  baseChannelName = DEFAULT_CHANNEL_BASE,
+  existing?: ExistingChannelState
+): Promise<
+  | { status: 'waiting'; qrDataUrl?: string; expiresAt: number }
+  | { status: 'needs_2fa'; flowId: string }
+  | {
+      status: 'authorized';
+      account: TelegramAccountSummary;
+      sessionString: string;
+      channelCheck: TelegramChannelCheckResult;
+    }
+> {
+  cleanupExpiredFlows();
+  const flow = pendingFlows.get(flowId);
+  if (!flow || flow.mode !== 'qr') {
+    throw new Error('QR login session expired. Generate a new QR code to try again.');
+  }
+  if (flow.needs2FA) {
+    return { status: 'needs_2fa', flowId };
+  }
+  if (flow.inFlight) {
+    return { status: 'waiting', expiresAt: flow.expiresAt };
+  }
+
+  flow.inFlight = true;
+  try {
+    let result = await flow.client.invoke(
+      new Api.auth.ExportLoginToken({
+        apiId: flow.apiId,
+        apiHash: flow.apiHash,
+        exceptIds: [],
+      })
+    );
+
+    if (result instanceof Api.auth.LoginTokenMigrateTo) {
+      await flow.client._switchDC(result.dcId);
+      result = await flow.client.invoke(
+        new Api.auth.ImportLoginToken({ token: result.token })
+      );
+    }
+
+    if (result instanceof Api.auth.LoginTokenSuccess) {
+      const me = (await flow.client.getMe()) as Api.User;
+      const account = summarizeUser(me);
+      const sessionString = String(flow.client.session.save());
+      const channelCheck = await resolveChannelCheckForAuth(
+        flow.client,
+        account,
+        baseChannelName,
+        existing
+      );
+      pendingFlows.delete(flowId);
+      await destroyClientSafely(flow.client);
+      return { status: 'authorized', account, sessionString, channelCheck };
+    }
+
+    if (result instanceof Api.auth.LoginToken) {
+      const tokenB64 = Buffer.from(result.token).toString('base64url');
+      const loginUrl = `tg://login?token=${tokenB64}`;
+      const qrDataUrl = await QRCode.toDataURL(loginUrl, {
+        margin: 2,
+        width: 280,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      });
+      return { status: 'waiting', qrDataUrl, expiresAt: flow.expiresAt };
+    }
+
+    return { status: 'waiting', expiresAt: flow.expiresAt };
+  } catch (err) {
+    const msg = (err as Error).message || '';
+    if (msg.includes('SESSION_PASSWORD_NEEDED')) {
+      flow.needs2FA = true;
+      return { status: 'needs_2fa', flowId };
+    }
+    if (isTelegramTimeoutError(err)) {
+      // Transient Telegram ping/poll timeout — keep the QR session alive for the next poll
+      return { status: 'waiting', expiresAt: flow.expiresAt };
+    }
+    pendingFlows.delete(flowId);
+    await destroyClientSafely(flow.client);
+    throw err;
+  } finally {
+    flow.inFlight = false;
+  }
+}
+
+export async function startPhoneAuthFlow(
+  apiId: number,
+  apiHash: string,
+  rawPhone: string
+): Promise<{ flowId: string; phoneNumber: string; expiresAt: number }> {
+  cleanupExpiredFlows();
+  const phoneNumber = normalizePhoneNumber(rawPhone);
+  if (!isValidPhoneNumber(phoneNumber)) {
+    throw new Error('Enter a valid international phone number including country code (e.g. +1 555 234 5678).');
+  }
+
+  const client = createTempClient(apiId, apiHash);
+  try {
+    await client.connect();
+
+    const sent = await client.invoke(
+      new Api.auth.SendCode({
+        phoneNumber,
+        apiId,
+        apiHash,
+        settings: new Api.CodeSettings({}),
+      })
+    );
+
+    if (!('phoneCodeHash' in sent)) {
+      await destroyClientSafely(client);
+      throw new Error('Could not send Telegram verification code.');
+    }
+
+    const flowId = crypto.randomUUID();
+    const expiresAt = Date.now() + FLOW_TTL_MS;
+    pendingFlows.set(flowId, {
+      id: flowId,
+      mode: 'phone',
+      client,
+      apiId,
+      apiHash,
+      phoneNumber,
+      phoneCodeHash: sent.phoneCodeHash,
+      createdAt: Date.now(),
+      expiresAt,
+      needs2FA: false,
+      inFlight: false,
+    });
+    cleanupExpiredFlows();
+
+    return { flowId, phoneNumber, expiresAt };
+  } catch (err) {
+    await destroyClientSafely(client);
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Connection to Telegram timed out. Please try sending the code again.');
+    }
+    throw err;
+  }
+}
+
+export async function verifyPhoneAuthCode(
+  flowId: string,
+  code: string,
+  baseChannelName = DEFAULT_CHANNEL_BASE,
+  existing?: ExistingChannelState
+): Promise<
+  | { status: 'needs_2fa'; flowId: string }
+  | {
+      status: 'authorized';
+      account: TelegramAccountSummary;
+      sessionString: string;
+      channelCheck: TelegramChannelCheckResult;
+    }
+> {
+  cleanupExpiredFlows();
+  const flow = pendingFlows.get(flowId);
+  if (!flow || flow.mode !== 'phone' || !flow.phoneNumber || !flow.phoneCodeHash) {
+    throw new Error('Verification session expired. Request a new code.');
+  }
+
+  const cleanCode = code.replace(/\D/g, '');
+  if (cleanCode.length < 4) {
+    throw new Error('Enter the verification code sent by Telegram.');
+  }
+
+  try {
+    await flow.client.invoke(
+      new Api.auth.SignIn({
+        phoneNumber: flow.phoneNumber,
+        phoneCodeHash: flow.phoneCodeHash,
+        phoneCode: cleanCode,
+      })
+    );
+    const me = (await flow.client.getMe()) as Api.User;
+    const account = summarizeUser(me);
+    const sessionString = String(flow.client.session.save());
+    const channelCheck = await resolveChannelCheckForAuth(
+      flow.client,
+      account,
+      baseChannelName,
+      existing
+    );
+    pendingFlows.delete(flowId);
+    await destroyClientSafely(flow.client);
+    return { status: 'authorized', account, sessionString, channelCheck };
+  } catch (err) {
+    const msg = (err as Error).message || '';
+    if (msg.includes('SESSION_PASSWORD_NEEDED')) {
+      flow.needs2FA = true;
+      return { status: 'needs_2fa', flowId };
+    }
+    if (msg.includes('PHONE_CODE_INVALID')) {
+      throw new Error('That verification code is incorrect. Check your Telegram app and try again.');
+    }
+    if (msg.includes('PHONE_CODE_EXPIRED')) {
+      pendingFlows.delete(flowId);
+      await destroyClientSafely(flow.client);
+      throw new Error('That verification code has expired. Request a new one.');
+    }
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Connection to Telegram timed out. Please try verifying again.');
+    }
+    throw err;
+  }
+}
+
+export async function verifyTwoFactorPassword(
+  flowId: string,
+  password: string,
+  baseChannelName = DEFAULT_CHANNEL_BASE,
+  existing?: ExistingChannelState
+): Promise<{
+  status: 'authorized';
+  account: TelegramAccountSummary;
+  sessionString: string;
+  channelCheck: TelegramChannelCheckResult;
+}> {
+  cleanupExpiredFlows();
+  const flow = pendingFlows.get(flowId);
+  if (!flow) {
+    throw new Error('Login session expired. Please start again.');
+  }
+  if (!password) {
+    throw new Error('Enter your Telegram two-step verification password.');
+  }
+
+  const passwordInfo = await flow.client.invoke(new Api.account.GetPassword());
+  const passwordCheck = await computeCheck(passwordInfo, password);
+  try {
+    await flow.client.invoke(new Api.auth.CheckPassword({ password: passwordCheck }));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/PASSWORD_HASH_INVALID/i.test(msg)) {
+      throw new Error(
+        'Incorrect Telegram 2FA password. Enter the Two-Step Verification password set inside Telegram (Settings → Privacy and Security → Two-Step Verification).'
+      );
+    }
+    throw err;
+  }
+
+  const me = (await flow.client.getMe()) as Api.User;
+  const account = summarizeUser(me);
+  const sessionString = String(flow.client.session.save());
+  const channelCheck = await resolveChannelCheckForAuth(
+    flow.client,
+    account,
+    baseChannelName,
+    existing
+  );
+  pendingFlows.delete(flowId);
+  await destroyClientSafely(flow.client);
+  return { status: 'authorized', account, sessionString, channelCheck };
+}
+
+export async function inspectExistingChannelsWithSession(
+  cfg: StoredMtprotoConfig,
+  baseChannelName = DEFAULT_CHANNEL_BASE
+): Promise<TelegramChannelCheckResult> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
+    throw new Error('No linked Telegram account found.');
+  }
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  try {
+    await client.connect();
+    return await evaluateChannelsAfterLogin(client, baseChannelName, false);
+  } catch (err) {
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Connection to Telegram timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    await destroyClientSafely(client);
+  }
+}
+
+export async function resolveChannelWithSession(
+  cfg: StoredMtprotoConfig,
+  params: {
+    action: 'overwrite' | 'create_new';
+    targetChannelId?: string;
+    baseChannelName?: string;
+  }
+): Promise<TelegramChannelInfo> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
+    throw new Error('No linked Telegram account found.');
+  }
+  const baseName = params.baseChannelName || DEFAULT_CHANNEL_BASE;
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  try {
+    await client.connect();
+    const allChannels = await listUserChannels(client);
+    const matching = findMatchingChannels(allChannels, baseName);
+
+    if (params.action === 'overwrite') {
+      const target =
+        matching.find((c) => c.id === params.targetChannelId) ||
+        hasExactChannelConflict(matching, baseName) ||
+        matching[0];
+      if (!target) {
+        return await createPrivateChannel(client, baseName);
+      }
+      return target;
+    }
+
+    const nextName = computeNextChannelName(
+      matching.map((m) => m.title),
+      baseName
+    );
+    return await createPrivateChannel(client, nextName);
+  } catch (err) {
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Connection to Telegram timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    await destroyClientSafely(client);
+  }
+}
+
+export async function uploadChunkViaMtproto(
+  cfg: StoredMtprotoConfig,
+  channelId: string,
+  fileName: string,
+  chunkIndex: number,
+  totalChunks: number,
+  data: Buffer,
+  encrypted = false,
+  localFilePath?: string
+): Promise<{ messageId: number }> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
+    throw new Error('Telegram account is not linked.');
+  }
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  try {
+    await client.connect();
+    const partName = encrypted
+      ? totalChunks === 1
+        ? `${fileName}.enc`
+        : `${fileName}.part${String(chunkIndex).padStart(4, '0')}.enc`
+      : totalChunks === 1
+        ? fileName
+        : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
+    const customFile = localFilePath
+      ? new CustomFile(partName, data.length, localFilePath)
+      : new CustomFile(partName, data.length, '', data);
+    const peer = `-100${channelId.replace(/^-100/, '')}`;
+    const caption = encrypted
+      ? `TeloDrive encrypted chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`
+      : totalChunks === 1
+        ? fileName
+        : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
+    const sent = await client.sendFile(peer, {
+      file: customFile,
+      forceDocument: encrypted || totalChunks > 1,
+      caption,
+    });
+    return { messageId: sent.id };
+  } catch (err) {
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Upload to Telegram timed out. Please retry this file.');
+    }
+    throw err;
+  } finally {
+    await destroyClientSafely(client);
+  }
+}

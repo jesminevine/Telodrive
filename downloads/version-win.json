@@ -1,0 +1,5 @@
+{
+  "version": "1.1.11",
+  "versionCode": 13,
+  "releaseNotes": "Direct login, Google Drive photo viewer, restricted share links, fixed login persistence, and in-app Windows updates."
+}

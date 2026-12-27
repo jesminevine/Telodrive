@@ -1,0 +1,26 @@
+appId: app.telodrive.desktop
+productName: TeloDrive
+copyright: Copyright © 2026 TeloDrive
+npmRebuild: false
+nodeGypRebuild: false
+directories:
+  output: downloads
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: electron/icon.png
+  artifactName: TeloDrive-Setup.exe
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: TeloDrive
+  deleteAppDataOnUninstall: false

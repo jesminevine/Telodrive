@@ -1,0 +1,708 @@
+const { app, BrowserWindow, Menu, Tray, shell, nativeImage, ipcMain } = require('electron');
+const { execFile } = require('child_process');
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const APP_NAME = 'TeloDrive';
+const DIST_DIR = path.join(__dirname, '..', 'dist');
+const ICON_PATH = path.join(__dirname, 'icon.png');
+const FIXED_LOOPBACK_PORT = 47831;
+const DEFAULT_SERVER_URL = 'http://192.168.0.188:3000';
+const START_HIDDEN = process.argv.includes('--hidden');
+
+let mainWindow = null;
+let tray = null;
+let staticServer = null;
+let rcloneProc = null;
+let rcloneMountedLetter = null;
+let appUrl = '';
+let isQuitting = false;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function getSettingsPath() {
+  return path.join(app.getPath('userData'), 'desktop-settings.json');
+}
+
+function loadDesktopSettings() {
+  const defaults = {
+    driveLetter: 'T',
+    autoStart: false,
+    autoMount: false,
+    serverUrl: DEFAULT_SERVER_URL,
+    webdavUser: 'teledrive',
+    webdavPassword: '',
+  };
+  try {
+    const file = getSettingsPath();
+    if (!fs.existsSync(file)) return defaults;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return {
+      ...defaults,
+      ...raw,
+      driveLetter: sanitizeDriveLetter(raw.driveLetter || 'T'),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveDesktopSettings(patch) {
+  const current = loadDesktopSettings();
+  const next = {
+    ...current,
+    ...(patch || {}),
+  };
+  next.driveLetter = sanitizeDriveLetter(next.driveLetter || 'T');
+  next.serverUrl = String(next.serverUrl || DEFAULT_SERVER_URL).trim().replace(/\/+$/, '');
+  next.autoStart = Boolean(next.autoStart);
+  next.autoMount = Boolean(next.autoMount);
+  try {
+    const file = getSettingsPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // Ignore write errors
+  }
+
+  // Sync Windows startup login item
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: next.autoStart,
+      path: process.execPath,
+      args: ['--hidden'],
+    });
+  } catch {
+    // Ignore on non-packaged dev runs
+  }
+
+  rebuildTrayMenu();
+  return next;
+}
+
+function sanitizeDriveLetter(raw) {
+  const match = String(raw || 'T').toUpperCase().match(/[D-Z]/);
+  return match ? match[0] : 'T';
+}
+
+function findRcloneExecutable() {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'bin', 'rclone.exe'),
+    path.join(__dirname, 'bin', 'rclone.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'TeloDrive', 'rclone.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links', 'rclone.exe'),
+  ];
+  // Also search WinGet Packages folder directly (works even if WinGet Links isn't on PATH)
+  try {
+    const wgDir = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Packages');
+    if (fs.existsSync(wgDir)) {
+      for (const entry of fs.readdirSync(wgDir)) {
+        if (!/^Rclone\.Rclone/i.test(entry)) continue;
+        const pkgDir = path.join(wgDir, entry);
+        for (const sub of fs.readdirSync(pkgDir)) {
+          const maybe = path.join(pkgDir, sub, 'rclone.exe');
+          if (fs.existsSync(maybe)) candidates.push(maybe);
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  candidates.push('rclone');
+  for (const c of candidates) {
+    if (!c) continue;
+    if (c === 'rclone') return 'rclone';
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {
+      // Ignore
+    }
+  }
+  return null;
+}
+
+function isWinFspInstalled() {
+  return (
+    fs.existsSync('C:\\Program Files (x86)\\WinFsp\\bin\\winfsp-x64.dll') ||
+    fs.existsSync('C:\\Program Files\\WinFsp\\bin\\winfsp-x64.dll')
+  );
+}
+
+function checkRcloneAvailable() {
+  return new Promise((resolve) => {
+    const exe = findRcloneExecutable();
+    if (!exe) {
+      resolve(null);
+      return;
+    }
+    execFile(exe, ['version'], { windowsHide: true, timeout: 4000 }, (err) => {
+      resolve(err ? null : exe);
+    });
+  });
+}
+
+function stopRcloneMount() {
+  if (rcloneProc) {
+    try {
+      rcloneProc.kill();
+    } catch {
+      // Ignore
+    }
+    rcloneProc = null;
+    rcloneMountedLetter = null;
+  }
+}
+
+function checkDriveMounted(letter) {
+  return new Promise((resolve) => {
+    const clean = sanitizeDriveLetter(letter);
+    if (rcloneProc && rcloneMountedLetter === clean) {
+      resolve({ mounted: true, letter: clean, detail: `Mounted via WinFsp as TeloDrive (${clean}:)` });
+      return;
+    }
+    if (process.platform !== 'win32') {
+      resolve({ mounted: false, letter: clean, detail: 'Drive mounting is Windows-only.' });
+      return;
+    }
+    execFile('net', ['use', `${clean}:`], { windowsHide: true }, (err, stdout, stderr) => {
+      if (!err) {
+        const out = String(stdout || '').trim();
+        resolve({ mounted: true, letter: clean, detail: out });
+      } else {
+        resolve({ mounted: false, letter: clean, detail: String(stderr || '').trim() });
+      }
+    });
+  });
+}
+
+async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
+  const davUrl = `${serverUrl}/dav`;
+  // Obscure password using `rclone obscure`
+  const obscuredPass = await new Promise((resolve, reject) => {
+    execFile(rcloneExe, ['obscure', pass || ''], { windowsHide: true }, (err, stdout) => {
+      if (err) reject(err);
+      else resolve(String(stdout || '').trim());
+    });
+  });
+
+  // Remove any old net use mapping on the same letter
+  await new Promise((resolve) => {
+    execFile('net', ['use', `${letter}:`, '/delete', '/yes'], { windowsHide: true }, () => resolve());
+  });
+  stopRcloneMount();
+
+  const args = [
+    'mount',
+    ':webdav:',
+    `${letter}:`,
+    '--webdav-url',
+    davUrl,
+    '--webdav-vendor',
+    'other',
+    '--webdav-user',
+    user,
+    '--webdav-pass',
+    obscuredPass,
+    '--volname',
+    'TeloDrive',
+    '--vfs-cache-mode',
+    'writes',
+    '--dir-cache-time',
+    '15s',
+    '--no-console',
+  ];
+
+  const { spawn } = require('child_process');
+  const child = spawn(rcloneExe, args, {
+    windowsHide: true,
+    stdio: 'ignore',
+  });
+  rcloneProc = child;
+  rcloneMountedLetter = letter;
+
+  child.on('exit', () => {
+    if (rcloneProc === child) {
+      rcloneProc = null;
+      rcloneMountedLetter = null;
+      rebuildTrayMenu();
+    }
+  });
+
+  // Wait briefly for the virtual drive letter to appear
+  for (let i = 0; i < 15; i += 1) {
+    await new Promise((r) => setTimeout(r, 300));
+    if (fs.existsSync(`${letter}:\\`)) {
+      return {
+        ok: true,
+        letter,
+        davUrl,
+        message: `Mounted TeloDrive (${letter}:) under Devices and drives.`,
+      };
+    }
+    if (!rcloneProc) break;
+  }
+
+  if (rcloneProc) {
+    return {
+      ok: true,
+      letter,
+      davUrl,
+      message: `Mounting TeloDrive (${letter}:) in background...`,
+    };
+  }
+  return {
+    ok: false,
+    letter,
+    davUrl,
+    error: 'rclone mount exited early. Check that the TeloDrive server is running.',
+  };
+}
+
+function mountDriveLetter(opts) {
+  return new Promise(async (resolve) => {
+    if (process.platform !== 'win32') {
+      resolve({ ok: false, error: 'Drive mounting is only supported on Windows.' });
+      return;
+    }
+    const settings = loadDesktopSettings();
+    const letter = sanitizeDriveLetter(opts?.driveLetter || settings.driveLetter);
+    const serverUrl = String(opts?.serverUrl || settings.serverUrl || DEFAULT_SERVER_URL)
+      .trim()
+      .replace(/\/+$/, '');
+    const user = String(opts?.username || settings.webdavUser || 'teledrive').trim();
+    const pass = typeof opts?.password === 'string' ? opts.password : settings.webdavPassword || '';
+    const davUrl = `${serverUrl}/dav`;
+
+    // Prefer rclone + WinFsp so it mounts under "Devices and drives" named "TeloDrive (<LETTER>:)"
+    const rcloneExe = await checkRcloneAvailable();
+    if (rcloneExe && isWinFspInstalled()) {
+      try {
+        const res = await mountViaRclone(rcloneExe, { letter, serverUrl, user, pass });
+        if (res.ok) {
+          saveDesktopSettings({
+            driveLetter: letter,
+            serverUrl,
+            webdavUser: user,
+            ...(typeof opts?.password === 'string' ? { webdavPassword: opts.password } : {}),
+          });
+        }
+        resolve(res);
+        return;
+      } catch {
+        // Fall through to net use if rclone fails
+      }
+    }
+
+    const args = ['use', `${letter}:`, davUrl];
+    if (pass) {
+      args.push(pass, `/user:${user}`);
+    }
+    args.push('/persistent:yes');
+
+    // Remove stale mapping for the same letter first (best effort)
+    execFile('net', ['use', `${letter}:`, '/delete', '/yes'], { windowsHide: true }, () => {
+      execFile('net', args, { windowsHide: true }, (err, stdout, stderr) => {
+        if (!err) {
+          saveDesktopSettings({
+            driveLetter: letter,
+            serverUrl,
+            webdavUser: user,
+            ...(typeof opts?.password === 'string' ? { webdavPassword: opts.password } : {}),
+          });
+          resolve({
+            ok: true,
+            letter,
+            davUrl,
+            message: `Mounted at ${letter}: (${davUrl}). For "Devices and drives" look like TeloDrive (${letter}:), install rclone (winget install Rclone.Rclone).`,
+            output: String(stdout || '').trim(),
+          });
+          return;
+        }
+        const errText = String(stderr || stdout || err.message || 'Mount failed.').trim();
+        let hint = '';
+        if (errText.includes('67') || /network name cannot be found/i.test(errText)) {
+          hint =
+            ' Ensure the TeloDrive server is running and Windows WebClient service is started (services.msc → WebClient).';
+        } else if (/1223|canceled/i.test(errText)) {
+          hint = ' Authentication was rejected. Sign in again in TeloDrive or enter your vault password.';
+        } else if (/53|logon failure|1326|5\b/i.test(errText)) {
+          hint = ' Check your WebDAV/vault password in the field above.';
+        }
+        resolve({ ok: false, letter, davUrl, error: `${errText}${hint}` });
+      });
+    });
+  });
+}
+
+function unmountDriveLetter(rawLetter) {
+  return new Promise((resolve) => {
+    const letter = sanitizeDriveLetter(rawLetter || loadDesktopSettings().driveLetter);
+    if (rcloneProc && (!rcloneMountedLetter || rcloneMountedLetter === letter)) {
+      stopRcloneMount();
+      rebuildTrayMenu();
+      resolve({ ok: true, letter, message: `Unmounted TeloDrive (${letter}:)` });
+      return;
+    }
+    if (process.platform !== 'win32') {
+      resolve({ ok: false, error: 'Drive mounting is only supported on Windows.' });
+      return;
+    }
+    execFile('net', ['use', `${letter}:`, '/delete', '/yes'], { windowsHide: true }, (err, stdout, stderr) => {
+      if (!err) {
+        rebuildTrayMenu();
+        resolve({ ok: true, letter, message: `Unmounted ${letter}:` });
+        return;
+      }
+      const errText = String(stderr || stdout || err.message || 'Could not unmount drive.').trim();
+      resolve({ ok: false, letter, error: errText });
+    });
+  });
+}
+
+function startStaticServer() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      let decoded = '/';
+      try {
+        decoded = decodeURIComponent(urlPath);
+      } catch {
+        decoded = urlPath;
+      }
+
+      let filePath = path.join(DIST_DIR, decoded === '/' ? 'index.html' : decoded);
+      if (!filePath.startsWith(DIST_DIR)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(DIST_DIR, 'index.html');
+      }
+
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': contentType });
+      fs.createReadStream(filePath).pipe(res);
+    });
+
+    const onError = (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        server.removeListener('error', onError);
+        server.on('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          resolve({ server, url: `http://127.0.0.1:${address.port}` });
+        });
+        return;
+      }
+      reject(err);
+    };
+
+    server.on('error', onError);
+    // Fixed loopback port so localStorage (saved login & accounts) persists across restarts
+    server.listen(FIXED_LOOPBACK_PORT, '127.0.0.1', () => {
+      const address = server.address();
+      resolve({ server, url: `http://127.0.0.1:${address.port}` });
+    });
+  });
+}
+
+function getAppIcon() {
+  if (fs.existsSync(ICON_PATH)) {
+    return nativeImage.createFromPath(ICON_PATH);
+  }
+  return undefined;
+}
+
+function showMainWindow() {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else if (appUrl) {
+    createWindow();
+  }
+}
+
+function createWindow() {
+  const icon = getAppIcon();
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 900,
+    minHeight: 600,
+    title: APP_NAME,
+    icon,
+    backgroundColor: '#0f172a',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(appUrl) || url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) {
+      return { action: 'allow' };
+    }
+    shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith(appUrl) || url.startsWith('about:')) return;
+    event.preventDefault();
+    shell.openExternal(url).catch(() => {});
+  });
+
+  // Hide to tray instead of quitting when auto-start background mode is enabled
+  mainWindow.on('close', (event) => {
+    const settings = loadDesktopSettings();
+    if (!isQuitting && settings.autoStart && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
+  mainWindow.loadURL(appUrl);
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const settings = loadDesktopSettings();
+  const letter = sanitizeDriveLetter(settings.driveLetter);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      {
+        label: `Show ${APP_NAME}`,
+        click: () => showMainWindow(),
+      },
+      { type: 'separator' },
+      {
+        label: `Mount Drive (${letter}:)`,
+        click: () => {
+          void mountDriveLetter({ driveLetter: letter });
+        },
+      },
+      {
+        label: `Open ${letter}: in File Explorer`,
+        click: () => {
+          shell.openPath(`${letter}:\\`).catch(() => {});
+        },
+      },
+      {
+        label: `Unmount Drive (${letter}:)`,
+        click: () => {
+          void unmountDriveLetter(letter);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Open in Browser',
+        click: () => {
+          if (appUrl) shell.openExternal(appUrl).catch(() => {});
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ])
+  );
+}
+
+function createTray() {
+  const icon = getAppIcon();
+  if (!icon) return;
+  try {
+    tray = new Tray(icon.resize({ width: 16, height: 16 }));
+    tray.setToolTip(APP_NAME);
+    rebuildTrayMenu();
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+  } catch {
+    // Tray creation is optional on restricted environments
+  }
+}
+
+function downloadFileToTemp(fileUrl, destPath, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirects > 5) {
+      reject(new Error('Too many redirects while downloading update.'));
+      return;
+    }
+    const client = fileUrl.startsWith('https://') ? https : http;
+    const req = client.get(fileUrl, (res) => {
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        const nextUrl = new URL(res.headers.location, fileUrl).toString();
+        resolve(downloadFileToTemp(nextUrl, destPath, redirects + 1));
+        return;
+      }
+      if (!res.statusCode || res.statusCode >= 400) {
+        res.resume();
+        reject(new Error(`Update download failed (HTTP ${res.statusCode || 'unknown'}).`));
+        return;
+      }
+      const out = fs.createWriteStream(destPath);
+      res.pipe(out);
+      out.on('finish', () => {
+        out.close(() => resolve(destPath));
+      });
+      out.on('error', (err) => {
+        fs.unlink(destPath, () => {});
+        reject(err);
+      });
+    });
+    req.on('error', reject);
+  });
+}
+
+// IPC handlers
+ipcMain.handle('telodrive:install-update', async (_event, url) => {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+    throw new Error('Invalid update URL.');
+  }
+  const dest = path.join(os.tmpdir(), 'TeloDrive-Setup.exe');
+  await downloadFileToTemp(url, dest);
+  const openErr = await shell.openPath(dest);
+  if (openErr) {
+    throw new Error(openErr);
+  }
+  isQuitting = true;
+  setTimeout(() => {
+    app.quit();
+  }, 900);
+  return { ok: true, path: dest };
+});
+
+ipcMain.handle('telodrive:get-desktop-settings', async () => {
+  const settings = loadDesktopSettings();
+  const status = await checkDriveMounted(settings.driveLetter);
+  let loginOpen = settings.autoStart;
+  try {
+    loginOpen = Boolean(app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin);
+  } catch {
+    // Ignore dev errors
+  }
+  return {
+    driveLetter: settings.driveLetter,
+    autoStart: loginOpen || settings.autoStart,
+    autoMount: settings.autoMount,
+    serverUrl: settings.serverUrl,
+    webdavUser: settings.webdavUser,
+    hasPassword: Boolean(settings.webdavPassword),
+    mounted: status.mounted,
+  };
+});
+
+ipcMain.handle('telodrive:save-desktop-settings', (_event, patch) => {
+  const saved = saveDesktopSettings(patch);
+  return {
+    driveLetter: saved.driveLetter,
+    autoStart: saved.autoStart,
+    autoMount: saved.autoMount,
+    serverUrl: saved.serverUrl,
+    webdavUser: saved.webdavUser,
+    hasPassword: Boolean(saved.webdavPassword),
+  };
+});
+
+ipcMain.handle('telodrive:mount-drive', (_event, opts) => mountDriveLetter(opts));
+ipcMain.handle('telodrive:unmount-drive', (_event, letter) => unmountDriveLetter(letter));
+ipcMain.handle('telodrive:get-mount-status', (_event, letter) => checkDriveMounted(letter));
+ipcMain.handle('telodrive:open-drive', async (_event, rawLetter) => {
+  const letter = sanitizeDriveLetter(rawLetter || loadDesktopSettings().driveLetter);
+  const err = await shell.openPath(`${letter}:\\`);
+  return { ok: !err, error: err || null };
+});
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+
+  app.on('before-quit', () => {
+    isQuitting = true;
+    stopRcloneMount();
+  });
+
+  app.whenReady().then(async () => {
+    if (process.env.TELODRIVE_URL) {
+      appUrl = process.env.TELODRIVE_URL;
+    } else {
+      const started = await startStaticServer();
+      staticServer = started.server;
+      appUrl = started.url;
+    }
+
+    createTray();
+
+    const settings = loadDesktopSettings();
+    if (settings.autoMount) {
+      void mountDriveLetter({ driveLetter: settings.driveLetter });
+    }
+
+    // When started by Windows auto-start (--hidden), stay silently in the system tray!
+    if (!START_HIDDEN) {
+      createWindow();
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    const settings = loadDesktopSettings();
+    if (!isQuitting && settings.autoStart && tray) {
+      return;
+    }
+    if (staticServer) {
+      staticServer.close();
+      staticServer = null;
+    }
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0 && appUrl) {
+      createWindow();
+    }
+  });
+}

@@ -1,0 +1,526 @@
+import type {
+  AuthStatus,
+  DriveItem,
+  TelegramAccountSummary,
+  TelegramChannelCheckResult,
+  TelegramChannelInfo,
+  TelegramPublicConfig,
+} from '../types/drive';
+import { addDeviceAccountId, getDeviceAccountIds, isDesktopApp, isNativeApp, resolveApiUrl } from '../utils/platform';
+
+const SESSION_STORAGE_KEY = 'teledrive-session-token';
+
+function isPageReload(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.performance) return false;
+    const entries = window.performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    if (entries.length > 0) {
+      return entries[0].type === 'reload';
+    }
+    // Legacy fallback
+    return window.performance.navigation?.type === 1;
+  } catch {
+    return false;
+  }
+}
+
+function readStoredToken(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+
+    // Mobile native app: always stay logged in across app restarts.
+    // App Lock protects access with a 4-6 digit PIN instead of logging out.
+    if (isNativeApp() || isDesktopApp()) {
+      return (
+        window.localStorage.getItem(SESSION_STORAGE_KEY) ||
+        window.sessionStorage.getItem(SESSION_STORAGE_KEY)
+      );
+    }
+
+    // Web browser: keep the session across page refreshes only; clear when reopened or closed.
+    if (!isPageReload()) {
+      // Clear any token restored by browsers (like Brave) when reopening after close
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+// Held in memory and persisted per platform rules above.
+let sessionToken: string | null = readStoredToken();
+
+export function setSessionToken(token: string | null): void {
+  sessionToken = token;
+  try {
+    if (typeof window !== 'undefined') {
+      if (token) {
+        if (isNativeApp() || isDesktopApp()) {
+          window.localStorage.setItem(SESSION_STORAGE_KEY, token);
+          window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+        } else {
+          window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+          window.localStorage.removeItem(SESSION_STORAGE_KEY);
+        }
+      } else {
+        window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+        window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage errors and keep token in memory
+  }
+}
+
+export function getSessionToken(): string | null {
+  return sessionToken;
+}
+
+async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers || {});
+  if (sessionToken) {
+    headers.set('Authorization', `Bearer ${sessionToken}`);
+  }
+  if (init?.body && !(init.body instanceof Blob) && !(init.body instanceof ArrayBuffer) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(resolveApiUrl(url), { ...init, headers });
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as { error?: string };
+      if (errBody.error) message = errBody.error;
+    } catch {
+      // Fallback to status message
+    }
+    const err = new Error(message) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  getAuthStatus: () => apiFetch<AuthStatus>('/api/auth/status', { cache: 'no-store' }),
+
+  loginVault: async (payload: {
+    password: string;
+    username?: string;
+    cloudPassword?: string;
+    telegramPassword?: string;
+  }) => {
+    const res = await apiFetch<{ token: string; source: 'env' | 'claimed' }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setSessionToken(res.token);
+    return res;
+  },
+
+  logoutVault: async () => {
+    try {
+      await apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setSessionToken(null);
+    }
+  },
+
+  changePassword: async (currentPassword: string, newPassword: string) => {
+    const res = await apiFetch<{ ok: boolean; token: string; loginRequirements?: AuthStatus['loginRequirements'] }>(
+      '/api/auth/change-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      }
+    );
+    setSessionToken(res.token);
+    return res;
+  },
+
+  saveSecurityCredentials: (payload: {
+    currentPassword?: string;
+    accountUsername?: string;
+    cloudPassword?: string;
+    telegramPassword?: string;
+    clearUsername?: boolean;
+    clearCloudPassword?: boolean;
+    clearTelegramPassword?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      accountUsername: string | null;
+      loginRequirements: AuthStatus['loginRequirements'];
+    }>('/api/auth/security-credentials', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  setCloudPassword: (cloudPassword: string, currentPassword?: string) =>
+    apiFetch<{
+      ok: boolean;
+      accountUsername: string | null;
+      loginRequirements: AuthStatus['loginRequirements'];
+    }>('/api/auth/cloud-password', {
+      method: 'POST',
+      body: JSON.stringify({ cloudPassword, currentPassword }),
+    }),
+
+  setRememberCloudOnly: (enabled: boolean) =>
+    apiFetch<{
+      ok: boolean;
+      loginRequirements: AuthStatus['loginRequirements'];
+    }>('/api/auth/remember-cloud-only', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  resetAccount: async (confirmText: string) => {
+    const res = await apiFetch<{ ok: boolean }>('/api/auth/reset-account', {
+      method: 'POST',
+      body: JSON.stringify({ confirmText }),
+    });
+    setSessionToken(null);
+    return res;
+  },
+
+  startAuthTelegramQr: () =>
+    apiFetch<{ flowId: string; qrDataUrl: string; loginUrl: string; expiresAt: number }>(
+      '/api/auth/telegram/qr/start',
+      { method: 'POST' }
+    ),
+
+  pollAuthTelegramQr: async (flowId: string) => {
+    const res = await apiFetch<
+      | { status: 'waiting'; qrDataUrl?: string; expiresAt: number }
+      | { status: 'needs_2fa'; flowId: string }
+      | {
+          status: 'authorized';
+          token: string;
+          source: 'env' | 'claimed';
+          isNewAccount?: boolean;
+          needsChannelChoice?: boolean;
+          channelCheck?: TelegramChannelCheckResult;
+          account: TelegramAccountSummary;
+          telegram: TelegramPublicConfig;
+        }
+    >(`/api/auth/telegram/qr/status/${encodeURIComponent(flowId)}`);
+    if (res.status === 'authorized') {
+      setSessionToken(res.token);
+      addDeviceAccountId(res.account?.id);
+    }
+    return res;
+  },
+
+  sendAuthTelegramPhoneCode: (phoneNumber: string) =>
+    apiFetch<{ flowId: string; phoneNumber: string; expiresAt: number }>(
+      '/api/auth/telegram/phone/send-code',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phoneNumber }),
+      }
+    ),
+
+  verifyAuthTelegramPhoneCode: async (flowId: string, code: string) => {
+    const res = await apiFetch<
+      | { status: 'needs_2fa'; flowId: string }
+      | {
+          status: 'authorized';
+          token: string;
+          source: 'env' | 'claimed';
+          isNewAccount?: boolean;
+          needsChannelChoice?: boolean;
+          channelCheck?: TelegramChannelCheckResult;
+          account: TelegramAccountSummary;
+          telegram: TelegramPublicConfig;
+        }
+    >('/api/auth/telegram/phone/verify', {
+      method: 'POST',
+      body: JSON.stringify({ flowId, code }),
+    });
+    if (res.status === 'authorized') {
+      setSessionToken(res.token);
+      addDeviceAccountId(res.account?.id);
+    }
+    return res;
+  },
+
+  verifyAuthTelegram2FA: async (flowId: string, password: string) => {
+    const res = await apiFetch<{
+      status: 'authorized';
+      token: string;
+      source: 'env' | 'claimed';
+      isNewAccount?: boolean;
+      needsChannelChoice?: boolean;
+      channelCheck?: TelegramChannelCheckResult;
+      account: TelegramAccountSummary;
+      telegram: TelegramPublicConfig;
+    }>('/api/auth/telegram/2fa', {
+      method: 'POST',
+      body: JSON.stringify({ flowId, password }),
+    });
+    setSessionToken(res.token);
+    return res;
+  },
+
+  listItems: () =>
+    apiFetch<{ items: DriveItem[]; stats: AuthStatus['stats']; telegram: TelegramPublicConfig }>(
+      '/api/items'
+    ),
+
+  createFolder: (name: string, parentId: string | null) =>
+    apiFetch<{ item: DriveItem; stats: AuthStatus['stats'] }>('/api/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name, parentId }),
+    }),
+
+  updateItem: (
+    id: string,
+    patch: Partial<
+      Pick<
+        DriveItem,
+        | 'name'
+        | 'starred'
+        | 'shared'
+        | 'shareAccess'
+        | 'shareRole'
+        | 'allowDownload'
+        | 'sharedWith'
+        | 'trashed'
+        | 'parentId'
+      >
+    >
+  ) =>
+    apiFetch<{ item: DriveItem; stats: AuthStatus['stats'] }>(`/api/items/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteItemPermanently: (id: string) =>
+    apiFetch<{ ok: boolean; deletedIds: string[]; stats: AuthStatus['stats'] }>(
+      `/api/items/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  initUpload: (payload: {
+    fileName: string;
+    mimeType: string;
+    size: number;
+    parentId: string | null;
+    chunkSizeBytes?: number;
+  }) =>
+    apiFetch<{
+      uploadId: string;
+      chunkSize: number;
+      totalChunks: number;
+      storageBackend: DriveItem['storageBackend'];
+    }>('/api/files/upload/init', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  uploadChunk: async (uploadId: string, index: number, data: Blob, signal?: AbortSignal) => {
+    const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
+    if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
+    const res = await fetch(
+      resolveApiUrl(`/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}`),
+      {
+        method: 'PUT',
+        headers,
+        body: data,
+        signal,
+      }
+    );
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error || `Chunk ${index + 1} failed (${res.status})`);
+    }
+    return res.json();
+  },
+
+  completeUpload: (uploadId: string) =>
+    apiFetch<{ item: DriveItem; stats: AuthStatus['stats'] }>(
+      `/api/files/upload/${encodeURIComponent(uploadId)}/complete`,
+      { method: 'POST' }
+    ),
+
+  getStreamToken: async (id: string) => {
+    const res = await apiFetch<{ streamUrl: string; downloadUrl: string; expiresInSec: number }>(
+      `/api/files/${encodeURIComponent(id)}/stream-token`,
+      { method: 'POST' }
+    );
+    return {
+      ...res,
+      streamUrl: resolveApiUrl(res.streamUrl),
+      downloadUrl: resolveApiUrl(res.downloadUrl),
+    };
+  },
+
+  saveTelegramConfig: (payload: { chunkSizeBytes?: number; encryptUploads?: boolean }) =>
+    apiFetch<TelegramPublicConfig>('/api/telegram/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveTelegramApiCredentials: (apiId: string, apiHash: string) =>
+    apiFetch<TelegramPublicConfig>('/api/telegram/api-credentials', {
+      method: 'POST',
+      body: JSON.stringify({ apiId, apiHash }),
+    }),
+
+  startTelegramQrLogin: (creds?: { apiId?: string; apiHash?: string }) =>
+    apiFetch<{
+      flowId: string;
+      qrDataUrl: string;
+      loginUrl: string;
+      expiresAt: number;
+      telegram?: TelegramPublicConfig;
+    }>('/api/telegram/auth/qr/start', {
+      method: 'POST',
+      body: JSON.stringify(creds || {}),
+    }),
+
+  pollTelegramQrStatus: (flowId: string) =>
+    apiFetch<
+      | { status: 'waiting'; qrDataUrl?: string; expiresAt: number }
+      | { status: 'needs_2fa'; flowId: string }
+      | {
+          status: 'authorized';
+          account: TelegramAccountSummary;
+          channelCheck: TelegramChannelCheckResult;
+          telegram: TelegramPublicConfig;
+        }
+    >(`/api/telegram/auth/qr/status/${encodeURIComponent(flowId)}`),
+
+  sendTelegramPhoneCode: (payload: {
+    phoneNumber: string;
+    apiId?: string;
+    apiHash?: string;
+  }) =>
+    apiFetch<{
+      flowId: string;
+      phoneNumber: string;
+      expiresAt: number;
+      telegram?: TelegramPublicConfig;
+    }>('/api/telegram/auth/phone/send-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyTelegramPhoneCode: (flowId: string, code: string) =>
+    apiFetch<
+      | { status: 'needs_2fa'; flowId: string }
+      | {
+          status: 'authorized';
+          account: TelegramAccountSummary;
+          channelCheck: TelegramChannelCheckResult;
+          telegram: TelegramPublicConfig;
+        }
+    >('/api/telegram/auth/phone/verify', {
+      method: 'POST',
+      body: JSON.stringify({ flowId, code }),
+    }),
+
+  verifyTelegram2FA: (flowId: string, password: string) =>
+    apiFetch<{
+      status: 'authorized';
+      account: TelegramAccountSummary;
+      channelCheck: TelegramChannelCheckResult;
+      telegram: TelegramPublicConfig;
+    }>('/api/telegram/auth/2fa', {
+      method: 'POST',
+      body: JSON.stringify({ flowId, password }),
+    }),
+
+  inspectTelegramChannels: () =>
+    apiFetch<TelegramChannelCheckResult>('/api/telegram/channels/inspect'),
+
+  resolveTelegramChannel: (payload: {
+    action: 'overwrite' | 'create_new';
+    targetChannelId?: string;
+    clearIndex?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      activeChannel: TelegramChannelInfo;
+      telegram: TelegramPublicConfig;
+      items: DriveItem[];
+      stats: AuthStatus['stats'];
+    }>('/api/telegram/channels/resolve', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getSavedAccounts: () => {
+    const ids = getDeviceAccountIds();
+    const qs = ids.length > 0 ? `?ids=${encodeURIComponent(ids.join(','))}` : '';
+    return apiFetch<{
+      activeAccountId: string | null;
+      accounts: Array<{
+        id: string;
+        firstName: string;
+        lastName?: string;
+        username?: string | null;
+        phoneMasked?: string | null;
+        activeChannel?: TelegramChannelInfo | null;
+        addedAt: string;
+      }>;
+    }>(`/api/auth/accounts${qs}`, { cache: 'no-store' });
+  },
+
+  switchAccount: async (accountId: string) => {
+    const res = await apiFetch<{
+      ok: boolean;
+      token?: string;
+      telegram: TelegramPublicConfig;
+      stats: AuthStatus['stats'];
+      activeAccountId: string | null;
+      accounts: Array<{
+        id: string;
+        firstName: string;
+        lastName?: string;
+        username?: string | null;
+        phoneMasked?: string | null;
+        activeChannel?: TelegramChannelInfo | null;
+        addedAt: string;
+      }>;
+    }>('/api/auth/accounts/switch', {
+      method: 'POST',
+      body: JSON.stringify({ accountId, allowedIds: getDeviceAccountIds() }),
+    });
+    if (res.token) {
+      setSessionToken(res.token);
+      addDeviceAccountId(accountId);
+    }
+    return res;
+  },
+
+  unlinkTelegramAccount: () =>
+    apiFetch<{ ok: boolean; telegram: TelegramPublicConfig }>('/api/telegram/account/unlink', {
+      method: 'POST',
+    }),
+
+  downloadWindowsScript: async (format: 'ps1' | 'bat', letter: string) => {
+    const headers = new Headers();
+    if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
+    const res = await fetch(
+      resolveApiUrl(
+        `/api/companions/windows-script?format=${format}&letter=${encodeURIComponent(letter)}`
+      ),
+      { headers }
+    );
+    if (!res.ok) throw new Error('Unable to generate mount script');
+    const text = await res.text();
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mount-teledrive-${letter.toUpperCase()}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+};

@@ -1,0 +1,15 @@
+﻿{
+  "appId": "app.telocrate.mobile",
+  "appName": "TeloDrive",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "buildOptions": {
+      "releaseType": "APK"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "TeleDrive",
+  "description": "Unlimited Telegram-backed cloud drive with password-protected vault access, dark mode, offline caching, direct video streaming, and cross-platform Windows and Android companions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
