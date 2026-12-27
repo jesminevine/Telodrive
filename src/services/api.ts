@@ -349,13 +349,20 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  uploadChunk: async (uploadId: string, index: number, data: Blob, signal?: AbortSignal) => {
+  uploadChunk: async (
+    uploadId: string,
+    index: number,
+    data: Blob,
+    signal?: AbortSignal,
+    onPartProgress?: (bytesDone: number) => void
+  ) => {
     const SUB_PART_BYTES = 16 * 1024 * 1024; // 16 MB max per HTTP request (safe on Render Free tier)
-    const CONCURRENCY = 3; // Upload 3 sub-parts in parallel for faster speeds
+    const CONCURRENCY = 4; // Upload 4 sub-parts in parallel for faster speeds
 
     // For large chunks (>16 MB), stream in parallel 16 MB sub-parts and commit on disk before sending to Telegram
     if (data.size > SUB_PART_BYTES) {
       const totalParts = Math.ceil(data.size / SUB_PART_BYTES);
+      let chunkBytesDone = 0;
 
       const uploadOnePart = async (p: number) => {
         const start = p * SUB_PART_BYTES;
@@ -385,6 +392,8 @@ export const api = {
               );
             }
             lastErr = null;
+            chunkBytesDone += slice.size;
+            onPartProgress?.(chunkBytesDone);
             break;
           } catch (err) {
             if (signal?.aborted) throw err;

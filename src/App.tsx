@@ -512,7 +512,30 @@ export default function App() {
           )
         );
 
-        await api.uploadChunk(init.uploadId, i, blobSlice, controller.signal);
+        await api.uploadChunk(
+          init.uploadId,
+          i,
+          blobSlice,
+          controller.signal,
+          (chunkBytesDone) => {
+            const liveBytes = uploadedBytes + chunkBytesDone;
+            const liveElapsed = Math.max(0.1, (Date.now() - startedAt) / 1000);
+            const liveProgress =
+              file.size > 0 ? Math.min(99, Math.round((liveBytes / file.size) * 100)) : 100;
+            setUploadTasks((prev) =>
+              prev.map((t) =>
+                t.id === taskId
+                  ? {
+                      ...t,
+                      uploadedBytes: liveBytes,
+                      progress: liveProgress,
+                      speedBytesPerSec: liveBytes / liveElapsed,
+                    }
+                  : t
+              )
+            );
+          }
+        );
         uploadedBytes += blobSlice.size;
         const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
         const progress = file.size > 0 ? Math.round((uploadedBytes / file.size) * 100) : 100;

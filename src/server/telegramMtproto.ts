@@ -187,13 +187,18 @@ function summarizeUser(user: Api.User): TelegramAccountSummary & { phone?: strin
   };
 }
 
-function createTempClient(apiId: number, apiHash: string, sessionString = ''): TelegramClient {
+function createTempClient(
+  apiId: number,
+  apiHash: string,
+  sessionString = '',
+  useWSS = true
+): TelegramClient {
   const client = new TelegramClient(new StringSession(sessionString), apiId, apiHash, {
     connectionRetries: 3,
-    retryDelay: 800,
+    retryDelay: 500,
     autoReconnect: false,
-    useWSS: true,
-    timeout: 20,
+    useWSS,
+    timeout: 30,
   });
   // Short-lived auth/upload/inspect clients never subscribe to real-time updates.
   // Disabling GramJS's background PingDelayDisconnect _updateLoop stops spurious
@@ -855,7 +860,8 @@ export async function uploadChunkViaMtproto(
   if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
     throw new Error('Telegram account is not linked.');
   }
-  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  // Native TCP (useWSS: false) + 8 parallel workers is much faster than WSS for large video uploads
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString, false);
   try {
     await client.connect();
     const partName = encrypted
@@ -879,7 +885,7 @@ export async function uploadChunkViaMtproto(
       file: customFile,
       forceDocument: encrypted || totalChunks > 1,
       caption,
-      workers: 4,
+      workers: 8,
     });
     return { messageId: sent.id };
   } catch (err) {
