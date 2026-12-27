@@ -846,6 +846,26 @@ export async function resolveChannelWithSession(
   }
 }
 
+// Persistent native TCP upload client pool so multi-chunk videos don't reconnect per chunk
+const uploadClientPool = new Map<string, { client: TelegramClient; lastUsed: number }>();
+
+async function getPooledUploadClient(cfg: StoredMtprotoConfig): Promise<TelegramClient> {
+  const key = `${cfg.apiId}:${cfg.account?.id || cfg.sessionString?.slice(-16) || 'default'}`;
+  const existing = uploadClientPool.get(key);
+  if (existing && existing.client.connected) {
+    existing.lastUsed = Date.now();
+    return existing.client;
+  }
+  if (existing) {
+    uploadClientPool.delete(key);
+    await destroyClientSafely(existing.client);
+  }
+  const client = createTempClient(cfg.apiId!, cfg.apiHash!, cfg.sessionString!, false);
+  await client.connect();
+  uploadClientPool.set(key, { client, lastUsed: Date.now() });
+  return client;
+}
+
 export async function uploadChunkViaMtproto(
   cfg: StoredMtprotoConfig,
   channelId: string,
@@ -860,10 +880,9 @@ export async function uploadChunkViaMtproto(
   if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
     throw new Error('Telegram account is not linked.');
   }
-  // Native TCP (useWSS: false) + 8 parallel workers is much faster than WSS for large video uploads
-  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString, false);
+  const poolKey = `${cfg.apiId}:${cfg.account?.id || cfg.sessionString?.slice(-16) || 'default'}`;
+  const client = await getPooledUploadClient(cfg);
   try {
-    await client.connect();
     const partName = encrypted
       ? totalChunks === 1
         ? `${fileName}.enc`
@@ -885,15 +904,16 @@ export async function uploadChunkViaMtproto(
       file: customFile,
       forceDocument: encrypted || totalChunks > 1,
       caption,
-      workers: 8,
+      workers: 16,
     });
     return { messageId: sent.id };
   } catch (err) {
+    // Drop broken pooled client so next retry/chunk opens a fresh TCP connection
+    uploadClientPool.delete(poolKey);
+    await destroyClientSafely(client);
     if (isTelegramTimeoutError(err)) {
       throw new Error('Upload to Telegram timed out. Please retry this file.');
     }
     throw err;
-  } finally {
-    await destroyClientSafely(client);
   }
 }

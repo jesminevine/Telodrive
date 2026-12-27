@@ -496,63 +496,74 @@ export default function App() {
       );
 
       const startedAt = Date.now();
-      let uploadedBytes = 0;
+      const bytesByChunk = new Map<number, number>();
+      let completedChunks = 0;
 
-      for (let i = 0; i < init.totalChunks; i += 1) {
-        if (controller.signal.aborted) {
-          throw new DOMException('Cancelled', 'AbortError');
-        }
-        const start = i * init.chunkSize;
-        const end = Math.min(file.size, start + init.chunkSize);
-        const blobSlice = file.slice(start, end);
-
-        setUploadTasks((prev) =>
-          prev.map((t) =>
-            t.id === taskId ? { ...t, currentChunk: i + 1 } : t
-          )
-        );
-
-        await api.uploadChunk(
-          init.uploadId,
-          i,
-          blobSlice,
-          controller.signal,
-          (chunkBytesDone) => {
-            const liveBytes = uploadedBytes + chunkBytesDone;
-            const liveElapsed = Math.max(0.1, (Date.now() - startedAt) / 1000);
-            const liveProgress =
-              file.size > 0 ? Math.min(99, Math.round((liveBytes / file.size) * 100)) : 100;
-            setUploadTasks((prev) =>
-              prev.map((t) =>
-                t.id === taskId
-                  ? {
-                      ...t,
-                      uploadedBytes: liveBytes,
-                      progress: liveProgress,
-                      speedBytesPerSec: liveBytes / liveElapsed,
-                    }
-                  : t
-              )
-            );
-          }
-        );
-        uploadedBytes += blobSlice.size;
+      const emitProgress = (currentChunk: number, capAt99 = true) => {
+        let totalDone = 0;
+        bytesByChunk.forEach((v) => {
+          totalDone += v;
+        });
         const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
-        const progress = file.size > 0 ? Math.round((uploadedBytes / file.size) * 100) : 100;
-
+        const rawPct = file.size > 0 ? Math.round((totalDone / file.size) * 100) : 100;
+        const progress = capAt99 ? Math.min(99, rawPct) : Math.min(100, rawPct);
         setUploadTasks((prev) =>
           prev.map((t) =>
             t.id === taskId
               ? {
                   ...t,
-                  uploadedBytes,
+                  currentChunk,
+                  uploadedBytes: totalDone,
                   progress,
-                  speedBytesPerSec: uploadedBytes / elapsedSec,
+                  speedBytesPerSec: totalDone / elapsedSec,
                 }
               : t
           )
         );
-      }
+      };
+
+      // Pipeline up to 2 chunks concurrently so Device→Server and Server→Telegram overlap
+      const CHUNK_CONCURRENCY = 2;
+      let nextChunkIndex = 0;
+      const runWorker = async () => {
+        while (nextChunkIndex < init.totalChunks) {
+          if (controller.signal.aborted) {
+            throw new DOMException('Cancelled', 'AbortError');
+          }
+          const i = nextChunkIndex;
+          nextChunkIndex += 1;
+          const start = i * init.chunkSize;
+          const end = Math.min(file.size, start + init.chunkSize);
+          const blobSlice = file.slice(start, end);
+
+          setUploadTasks((prev) =>
+            prev.map((t) =>
+              t.id === taskId ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) } : t
+            )
+          );
+
+          await api.uploadChunk(
+            init.uploadId,
+            i,
+            blobSlice,
+            controller.signal,
+            (chunkBytesDone) => {
+              bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
+              emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+            }
+          );
+
+          bytesByChunk.set(i, blobSlice.size);
+          completedChunks += 1;
+          emitProgress(Math.min(init.totalChunks, completedChunks), completedChunks < init.totalChunks);
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CHUNK_CONCURRENCY, Math.max(1, init.totalChunks)) }, () =>
+          runWorker()
+        )
+      );
 
       const completed = await api.completeUpload(init.uploadId);
       setItems((prev) => [...prev, completed.item]);

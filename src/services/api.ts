@@ -290,6 +290,7 @@ export const api = {
       body: JSON.stringify({ flowId, password }),
     });
     setSessionToken(res.token);
+    addDeviceAccountId(res.account?.id);
     return res;
   },
 

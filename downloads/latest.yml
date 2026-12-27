@@ -1,8 +1,8 @@
 version: 1.0.1
 files:
   - url: TeloDrive-Setup.exe
-    sha512: J7oR6LyObOd6kFLSt8lX6u1Jq0xiAxrFuuuxIsyEYK18SF2Y2Ir7Lu0PJ4Pw3mg6hMgFPB90VHVRJHA5OqeJsw==
-    size: 127203479
+    sha512: 8J2obavqAaz8lXwbLnRJH8HRvhinwhIJDgRDDaR9h0zF5kf8ZnEFWa85Pk9NW23ea8DKgUKYMhZJvD1zrUWAPA==
+    size: 127203367
 path: TeloDrive-Setup.exe
-sha512: J7oR6LyObOd6kFLSt8lX6u1Jq0xiAxrFuuuxIsyEYK18SF2Y2Ir7Lu0PJ4Pw3mg6hMgFPB90VHVRJHA5OqeJsw==
-releaseDate: '2026-12-27T17:18:10.400Z'
+sha512: 8J2obavqAaz8lXwbLnRJH8HRvhinwhIJDgRDDaR9h0zF5kf8ZnEFWa85Pk9NW23ea8DKgUKYMhZJvD1zrUWAPA==
+releaseDate: '2026-12-27T17:24:52.183Z'

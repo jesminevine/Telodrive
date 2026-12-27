@@ -1,6 +1,6 @@
 {
   "versionName": "1.0.1",
   "versionCode": 15,
-  "sizeBytes": 9916228,
-  "releaseNotes": "TeloDrive v1.0.1 — Faster parallel uploads, 128 MB default chunk size, channel identity manifest JSON, Google Drive photo viewer, and restricted share links."
+  "sizeBytes": 10077585,
+  "releaseNotes": "TeloDrive v1.0.1 — Faster parallel uploads, 128 MB default chunk size, channel identity manifest JSON, phone + 2FA login persistence fix, Google Drive photo viewer, and restricted share links."
 }
