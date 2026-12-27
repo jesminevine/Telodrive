@@ -104,7 +104,7 @@ async function resolveChannelCheckForAuth(
       suggestedNextName: baseChannelName,
     };
   }
-  return evaluateChannelsAfterLogin(client, baseChannelName, true);
+  return evaluateChannelsAfterLogin(client, baseChannelName, true, account.id);
 }
 
 interface PendingAuthFlow {
@@ -219,6 +219,137 @@ async function listUserChannels(client: TelegramClient): Promise<TelegramChannel
   return channels;
 }
 
+export const DRIVE_MANIFEST_FILENAME = 'telodrive-manifest.json';
+
+export interface TeloDriveManifestCounts {
+  totalFiles: number;
+  videos: number;
+  photos: number;
+  audio: number;
+  documents: number;
+  other: number;
+}
+
+export interface TeloDriveChannelManifest {
+  app: 'TeloDrive';
+  schemaVersion: 1;
+  driveId: string;
+  accountId: string;
+  channelId: string;
+  channelTitle: string;
+  createdAt: string;
+  updatedAt: string;
+  counts: TeloDriveManifestCounts;
+  totalBytes: number;
+}
+
+async function findDriveManifestInChannel(
+  client: TelegramClient,
+  channelId: string
+): Promise<{ messageId: number; manifest: TeloDriveChannelManifest } | null> {
+  try {
+    const peer = `-100${channelId.replace(/^-100/, '')}`;
+    const messages = await client.getMessages(peer, {
+      search: DRIVE_MANIFEST_FILENAME,
+      limit: 10,
+    });
+    for (const msg of messages) {
+      const media = msg?.media;
+      if (!media || !(media instanceof Api.MessageMediaDocument)) continue;
+      const doc = media.document;
+      if (!doc || !(doc instanceof Api.Document)) continue;
+      const fileNameAttr = doc.attributes?.find(
+        (a): a is Api.DocumentAttributeFilename => a instanceof Api.DocumentAttributeFilename
+      );
+      const docName = fileNameAttr?.fileName || '';
+      if (docName !== DRIVE_MANIFEST_FILENAME) continue;
+      const downloaded = await client.downloadMedia(msg, {});
+      if (!downloaded) continue;
+      const rawText = Buffer.isBuffer(downloaded)
+        ? downloaded.toString('utf8')
+        : String(downloaded);
+      const parsed = JSON.parse(rawText) as Partial<TeloDriveChannelManifest>;
+      if (parsed && parsed.app === 'TeloDrive' && typeof parsed.driveId === 'string' && parsed.driveId) {
+        return {
+          messageId: msg.id,
+          manifest: {
+            app: 'TeloDrive',
+            schemaVersion: 1,
+            driveId: parsed.driveId,
+            accountId: String(parsed.accountId || ''),
+            channelId: String(parsed.channelId || channelId),
+            channelTitle: String(parsed.channelTitle || ''),
+            createdAt: parsed.createdAt || new Date().toISOString(),
+            updatedAt: parsed.updatedAt || parsed.createdAt || new Date().toISOString(),
+            counts: {
+              totalFiles: Number(parsed.counts?.totalFiles || 0),
+              videos: Number(parsed.counts?.videos || 0),
+              photos: Number(parsed.counts?.photos || 0),
+              audio: Number(parsed.counts?.audio || 0),
+              documents: Number(parsed.counts?.documents || 0),
+              other: Number(parsed.counts?.other || 0),
+            },
+            totalBytes: Number(parsed.totalBytes || 0),
+          },
+        };
+      }
+    }
+  } catch {
+    // Best-effort lookup; ignore channel search/download failures
+  }
+  return null;
+}
+
+async function sendInitialDriveManifest(
+  client: TelegramClient,
+  channel: TelegramChannelInfo,
+  accountId = ''
+): Promise<{ messageId: number; manifest: TeloDriveChannelManifest }> {
+  const now = new Date().toISOString();
+  const manifest: TeloDriveChannelManifest = {
+    app: 'TeloDrive',
+    schemaVersion: 1,
+    driveId: `tdrv-${crypto.randomUUID()}`,
+    accountId: String(accountId || ''),
+    channelId: String(channel.id),
+    channelTitle: channel.title,
+    createdAt: now,
+    updatedAt: now,
+    counts: {
+      totalFiles: 0,
+      videos: 0,
+      photos: 0,
+      audio: 0,
+      documents: 0,
+      other: 0,
+    },
+    totalBytes: 0,
+  };
+  const buf = Buffer.from(JSON.stringify(manifest, null, 2), 'utf8');
+  const peer = `-100${channel.id.replace(/^-100/, '')}`;
+  const customFile = new CustomFile(DRIVE_MANIFEST_FILENAME, buf.length, '', buf);
+  const sent = await client.sendFile(peer, {
+    file: customFile,
+    forceDocument: true,
+    caption: `TeloDrive Channel Identity (${manifest.driveId}) — DO NOT DELETE`,
+  });
+  return { messageId: sent.id, manifest };
+}
+
+async function ensureDriveManifestInChannel(
+  client: TelegramClient,
+  channel: TelegramChannelInfo,
+  accountId = ''
+): Promise<{ found: boolean; messageId: number; manifest: TeloDriveChannelManifest }> {
+  const existing = await findDriveManifestInChannel(client, channel.id);
+  if (existing) {
+    // Keep existing manifest intact — do not overwrite or create a duplicate
+    return { found: true, ...existing };
+  }
+  const created = await sendInitialDriveManifest(client, channel, accountId);
+  return { found: false, ...created };
+}
+
 export async function createPrivateChannel(
   client: TelegramClient,
   title: string
@@ -249,7 +380,8 @@ export async function createPrivateChannel(
 async function evaluateChannelsAfterLogin(
   client: TelegramClient,
   baseName = DEFAULT_CHANNEL_BASE,
-  autoCreateIfMissing = true
+  autoCreateIfMissing = true,
+  accountId = ''
 ): Promise<TelegramChannelCheckResult> {
   const allChannels = await listUserChannels(client);
   const matching = findMatchingChannels(allChannels, baseName);
@@ -258,6 +390,20 @@ async function evaluateChannelsAfterLogin(
     matching.map((m) => m.title),
     baseName
   );
+
+  // If any matching channel already has a TeloDrive identity manifest JSON,
+  // reuse that exact channel automatically without overwriting or creating a new one!
+  for (const candidate of matching) {
+    const found = await findDriveManifestInChannel(client, candidate.id);
+    if (found) {
+      return {
+        status: 'selected',
+        activeChannel: candidate,
+        matchingChannels: matching,
+        suggestedNextName,
+      };
+    }
+  }
 
   if (exact) {
     return {
@@ -270,6 +416,7 @@ async function evaluateChannelsAfterLogin(
 
   if (autoCreateIfMissing && matching.length === 0) {
     const created = await createPrivateChannel(client, baseName);
+    await sendInitialDriveManifest(client, created, accountId).catch(() => {});
     return {
       status: 'auto_created',
       activeChannel: created,
@@ -281,6 +428,7 @@ async function evaluateChannelsAfterLogin(
   // Only numbered variants exist (e.g. teledrive 1) or autoCreate disabled
   if (autoCreateIfMissing) {
     const created = await createPrivateChannel(client, baseName);
+    await sendInitialDriveManifest(client, created, accountId).catch(() => {});
     return {
       status: 'auto_created',
       activeChannel: created,
@@ -628,7 +776,12 @@ export async function inspectExistingChannelsWithSession(
   const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
   try {
     await client.connect();
-    return await evaluateChannelsAfterLogin(client, baseChannelName, false);
+    return await evaluateChannelsAfterLogin(
+      client,
+      baseChannelName,
+      false,
+      cfg.account?.id || ''
+    );
   } catch (err) {
     if (isTelegramTimeoutError(err)) {
       throw new Error('Connection to Telegram timed out. Please try again.');
@@ -663,8 +816,11 @@ export async function resolveChannelWithSession(
         hasExactChannelConflict(matching, baseName) ||
         matching[0];
       if (!target) {
-        return await createPrivateChannel(client, baseName);
+        const created = await createPrivateChannel(client, baseName);
+        await sendInitialDriveManifest(client, created, cfg.account?.id || '').catch(() => {});
+        return created;
       }
+      await ensureDriveManifestInChannel(client, target, cfg.account?.id || '').catch(() => {});
       return target;
     }
 
@@ -672,7 +828,9 @@ export async function resolveChannelWithSession(
       matching.map((m) => m.title),
       baseName
     );
-    return await createPrivateChannel(client, nextName);
+    const created = await createPrivateChannel(client, nextName);
+    await sendInitialDriveManifest(client, created, cfg.account?.id || '').catch(() => {});
+    return created;
   } catch (err) {
     if (isTelegramTimeoutError(err)) {
       throw new Error('Connection to Telegram timed out. Please try again.');
