@@ -559,7 +559,7 @@ export default function App() {
         channelId?: string;
         encryptUploads?: boolean;
       } | null = null;
-      if (localFilePath && desktopBridge?.directUploadChunk && init.storageBackend === 'telegram_mtproto') {
+      if (init.storageBackend === 'telegram_mtproto') {
         try {
           const ds = await api.getDirectSession();
           if (ds.enabled && !ds.encryptUploads && ds.apiId && ds.apiHash && ds.sessionString && ds.channelId) {
@@ -571,6 +571,7 @@ export default function App() {
       }
 
       const useDirectDesktop = Boolean(directSession && desktopBridge?.directUploadChunk && localFilePath);
+      const useDirectBrowser = Boolean(!useDirectDesktop && directSession);
       const unsubscribeDirect =
         useDirectDesktop && desktopBridge?.onDirectUploadProgress
           ? desktopBridge.onDirectUploadProgress((payload) => {
@@ -581,9 +582,10 @@ export default function App() {
           : null;
 
       try {
-        // Pipeline up to 2 chunks concurrently so uploads overlap cleanly
-        const CHUNK_CONCURRENCY = useDirectDesktop ? 1 : 2;
+        // Direct desktop TCP uses 16 parallel workers internally; browser WSS uses 8 workers.
+        const CHUNK_CONCURRENCY = useDirectDesktop || useDirectBrowser ? 1 : 2;
         let nextChunkIndex = 0;
+        let browserDirectDisabled = false;
         const runWorker = async () => {
           while (nextChunkIndex < init.totalChunks) {
             if (controller.signal.aborted) {
@@ -621,6 +623,43 @@ export default function App() {
                 telegramMessageId: directRes.telegramMessageId,
                 encrypted: false,
               });
+            } else if (useDirectBrowser && directSession && !browserDirectDisabled) {
+              try {
+                const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
+                const directRes = await directBrowserUploadChunk({
+                  apiId: directSession.apiId!,
+                  apiHash: directSession.apiHash!,
+                  sessionString: directSession.sessionString!,
+                  channelId: directSession.channelId!,
+                  fileName: file.name,
+                  chunkIndex: i,
+                  totalChunks: init.totalChunks,
+                  blob: blobSlice,
+                  onProgress: (chunkBytesDone) => {
+                    bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
+                    emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+                  },
+                });
+                await api.registerUploadedChunk(init.uploadId, i, {
+                  size: directRes.size,
+                  sha256: directRes.sha256,
+                  telegramMessageId: directRes.telegramMessageId,
+                  encrypted: false,
+                });
+              } catch {
+                // Fallback seamlessly to Render streaming relay if browser WSS is blocked
+                browserDirectDisabled = true;
+                await api.uploadChunk(
+                  init.uploadId,
+                  i,
+                  blobSlice,
+                  controller.signal,
+                  (chunkBytesDone) => {
+                    bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
+                    emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+                  }
+                );
+              }
             } else {
               await api.uploadChunk(
                 init.uploadId,
