@@ -636,6 +636,29 @@ ipcMain.on('telodrive:get-session-sync', (event) => {
 
 ipcMain.handle('telodrive:save-session', (_event, patch) => savePersistedSession(patch));
 
+let directUploaderModule = null;
+function getDirectUploader() {
+  if (!directUploaderModule) {
+    directUploaderModule = require('./directUploader.bundle.cjs');
+  }
+  return directUploaderModule;
+}
+
+ipcMain.handle('telodrive:direct-upload-chunk', async (event, opts) => {
+  const { directUploadChunk } = getDirectUploader();
+  return directUploadChunk(opts, (bytesDone) => {
+    try {
+      event.sender.send('telodrive:direct-upload-progress', {
+        taskId: opts.taskId,
+        chunkIndex: opts.chunkIndex,
+        bytesDone,
+      });
+    } catch {
+      // Ignore if window was closed
+    }
+  });
+});
+
 ipcMain.handle('telodrive:install-update', async (_event, url) => {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
     throw new Error('Invalid update URL.');

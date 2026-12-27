@@ -1,8 +1,23 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('__TELODRIVE_DESKTOP__', {
   isDesktop: true,
   platform: process.platform,
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return file && typeof file.path === 'string' ? file.path : '';
+    }
+  },
+  directUploadChunk: (opts) => ipcRenderer.invoke('telodrive:direct-upload-chunk', opts),
+  onDirectUploadProgress: (callback) => {
+    const handler = (_event, payload) => {
+      if (typeof callback === 'function') callback(payload);
+    };
+    ipcRenderer.on('telodrive:direct-upload-progress', handler);
+    return () => ipcRenderer.removeListener('telodrive:direct-upload-progress', handler);
+  },
   getPersistedSession: () => ipcRenderer.sendSync('telodrive:get-session-sync'),
   savePersistedSession: (patch) => ipcRenderer.invoke('telodrive:save-session', patch),
   installUpdate: (url) => ipcRenderer.invoke('telodrive:install-update', url),

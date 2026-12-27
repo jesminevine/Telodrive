@@ -452,6 +452,34 @@ export const api = {
     return res.json();
   },
 
+  getDirectSession: () =>
+    apiFetch<{
+      enabled: boolean;
+      apiId?: number;
+      apiHash?: string;
+      sessionString?: string;
+      channelId?: string;
+      encryptUploads?: boolean;
+    }>('/api/telegram/direct-session'),
+
+  registerUploadedChunk: (
+    uploadId: string,
+    index: number,
+    payload: {
+      size: number;
+      sha256?: string;
+      telegramMessageId: number;
+      encrypted?: boolean;
+    }
+  ) =>
+    apiFetch<{ ok: boolean; index: number }>(
+      `/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/register`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   completeUpload: (uploadId: string) =>
     apiFetch<{ item: DriveItem; stats: AuthStatus['stats'] }>(
       `/api/files/upload/${encodeURIComponent(uploadId)}/complete`,

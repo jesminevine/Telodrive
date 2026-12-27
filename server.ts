@@ -2313,6 +2313,70 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, index, chunk: chunkMeta });
   });
 
+  // Returns the authenticated user's own MTProto session so desktop/native clients
+  // can upload files straight to Telegram (1-hop, full speed) without relaying bytes through Render.
+  // API credentials stay on the server (never committed to GitHub or hardcoded in client builds).
+  app.get('/api/telegram/direct-session', requireAuth, (_req, res) => {
+    const tg = getRawTelegramConfig();
+    const mt = tg.mtproto;
+    if (
+      !mt ||
+      !mt.apiId ||
+      !mt.apiHash ||
+      !mt.sessionString ||
+      !mt.activeChannel?.id
+    ) {
+      res.json({ enabled: false });
+      return;
+    }
+    res.json({
+      enabled: true,
+      apiId: mt.apiId,
+      apiHash: mt.apiHash,
+      sessionString: mt.sessionString,
+      channelId: mt.activeChannel.id,
+      encryptUploads: Boolean(tg.encryptUploads),
+    });
+  });
+
+  // Registers a chunk already uploaded directly from the client to Telegram.
+  app.post('/api/files/upload/:uploadId/chunk/:index/register', requireAuth, (req, res) => {
+    const uploads = loadUploads();
+    const upload = uploads[req.params.uploadId];
+    if (!upload) {
+      res.status(404).json({ error: 'Upload session not found.' });
+      return;
+    }
+    const index = Number(req.params.index);
+    if (!Number.isInteger(index) || index < 0 || index >= upload.totalChunks) {
+      res.status(400).json({ error: 'Invalid chunk index.' });
+      return;
+    }
+    const size = Number(req.body?.size);
+    const messageId = Number(req.body?.telegramMessageId);
+    const sha256 = typeof req.body?.sha256 === 'string' ? req.body.sha256.slice(0, 64) : '';
+    const encrypted = Boolean(req.body?.encrypted);
+    if (!Number.isFinite(size) || size < 0 || !Number.isInteger(messageId) || messageId <= 0) {
+      res.status(400).json({ error: 'Valid size and telegramMessageId are required.' });
+      return;
+    }
+    const startByte = index * upload.chunkSize;
+    const endByte = Math.max(startByte, startByte + Math.floor(size) - 1);
+    const chunkMeta: FileChunk = {
+      index,
+      startByte,
+      endByte,
+      size: Math.floor(size),
+      backend: 'telegram_mtproto',
+      telegramMessageId: messageId,
+      sha256: sha256 || undefined,
+      encrypted,
+    };
+    upload.chunks[String(index)] = chunkMeta;
+    saveUploads(uploads);
+    res.json({ ok: true, index, chunk: chunkMeta });
+  });
+
   app.post('/api/files/upload/:uploadId/complete', requireAuth, (req, res) => {
     const uploads = loadUploads();
     const upload = uploads[req.params.uploadId];

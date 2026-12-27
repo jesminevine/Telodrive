@@ -522,48 +522,132 @@ export default function App() {
         );
       };
 
-      // Pipeline up to 2 chunks concurrently so Device→Server and Server→Telegram overlap
-      const CHUNK_CONCURRENCY = 2;
-      let nextChunkIndex = 0;
-      const runWorker = async () => {
-        while (nextChunkIndex < init.totalChunks) {
-          if (controller.signal.aborted) {
-            throw new DOMException('Cancelled', 'AbortError');
-          }
-          const i = nextChunkIndex;
-          nextChunkIndex += 1;
-          const start = i * init.chunkSize;
-          const end = Math.min(file.size, start + init.chunkSize);
-          const blobSlice = file.slice(start, end);
-
-          setUploadTasks((prev) =>
-            prev.map((t) =>
-              t.id === taskId ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) } : t
-            )
-          );
-
-          await api.uploadChunk(
-            init.uploadId,
-            i,
-            blobSlice,
-            controller.signal,
-            (chunkBytesDone) => {
-              bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
-              emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+      // On Windows desktop app, upload directly from PC to Telegram over native TCP (1-hop, full speed)
+      // when encryption is OFF, bypassing the Render relay bottleneck.
+      const desktopBridge = isDesktopApp()
+        ? (
+            window as unknown as {
+              __TELODRIVE_DESKTOP__?: {
+                getPathForFile?: (file: File) => string;
+                directUploadChunk?: (opts: {
+                  taskId: string;
+                  apiId: number;
+                  apiHash: string;
+                  sessionString: string;
+                  channelId: string;
+                  filePath: string;
+                  fileName: string;
+                  chunkIndex: number;
+                  totalChunks: number;
+                  startByte: number;
+                  chunkSize: number;
+                }) => Promise<{ ok: boolean; telegramMessageId: number; size: number; sha256: string }>;
+                onDirectUploadProgress?: (
+                  cb: (payload: { taskId: string; chunkIndex: number; bytesDone: number }) => void
+                ) => () => void;
+              };
             }
-          );
+          ).__TELODRIVE_DESKTOP__
+        : undefined;
 
-          bytesByChunk.set(i, blobSlice.size);
-          completedChunks += 1;
-          emitProgress(Math.min(init.totalChunks, completedChunks), completedChunks < init.totalChunks);
+      const localFilePath = desktopBridge?.getPathForFile?.(file) || '';
+      let directSession: {
+        enabled: boolean;
+        apiId?: number;
+        apiHash?: string;
+        sessionString?: string;
+        channelId?: string;
+        encryptUploads?: boolean;
+      } | null = null;
+      if (localFilePath && desktopBridge?.directUploadChunk && init.storageBackend === 'telegram_mtproto') {
+        try {
+          const ds = await api.getDirectSession();
+          if (ds.enabled && !ds.encryptUploads && ds.apiId && ds.apiHash && ds.sessionString && ds.channelId) {
+            directSession = ds;
+          }
+        } catch {
+          // Fallback to server relay
         }
-      };
+      }
 
-      await Promise.all(
-        Array.from({ length: Math.min(CHUNK_CONCURRENCY, Math.max(1, init.totalChunks)) }, () =>
-          runWorker()
-        )
-      );
+      const useDirectDesktop = Boolean(directSession && desktopBridge?.directUploadChunk && localFilePath);
+      const unsubscribeDirect =
+        useDirectDesktop && desktopBridge?.onDirectUploadProgress
+          ? desktopBridge.onDirectUploadProgress((payload) => {
+              if (payload.taskId !== taskId) return;
+              bytesByChunk.set(payload.chunkIndex, payload.bytesDone);
+              emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+            })
+          : null;
+
+      try {
+        // Pipeline up to 2 chunks concurrently so uploads overlap cleanly
+        const CHUNK_CONCURRENCY = useDirectDesktop ? 1 : 2;
+        let nextChunkIndex = 0;
+        const runWorker = async () => {
+          while (nextChunkIndex < init.totalChunks) {
+            if (controller.signal.aborted) {
+              throw new DOMException('Cancelled', 'AbortError');
+            }
+            const i = nextChunkIndex;
+            nextChunkIndex += 1;
+            const start = i * init.chunkSize;
+            const end = Math.min(file.size, start + init.chunkSize);
+            const blobSlice = file.slice(start, end);
+
+            setUploadTasks((prev) =>
+              prev.map((t) =>
+                t.id === taskId ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) } : t
+              )
+            );
+
+            if (useDirectDesktop && directSession && desktopBridge?.directUploadChunk) {
+              const directRes = await desktopBridge.directUploadChunk({
+                taskId,
+                apiId: directSession.apiId!,
+                apiHash: directSession.apiHash!,
+                sessionString: directSession.sessionString!,
+                channelId: directSession.channelId!,
+                filePath: localFilePath,
+                fileName: file.name,
+                chunkIndex: i,
+                totalChunks: init.totalChunks,
+                startByte: start,
+                chunkSize: blobSlice.size,
+              });
+              await api.registerUploadedChunk(init.uploadId, i, {
+                size: directRes.size,
+                sha256: directRes.sha256,
+                telegramMessageId: directRes.telegramMessageId,
+                encrypted: false,
+              });
+            } else {
+              await api.uploadChunk(
+                init.uploadId,
+                i,
+                blobSlice,
+                controller.signal,
+                (chunkBytesDone) => {
+                  bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
+                  emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+                }
+              );
+            }
+
+            bytesByChunk.set(i, blobSlice.size);
+            completedChunks += 1;
+            emitProgress(Math.min(init.totalChunks, completedChunks), completedChunks < init.totalChunks);
+          }
+        };
+
+        await Promise.all(
+          Array.from({ length: Math.min(CHUNK_CONCURRENCY, Math.max(1, init.totalChunks)) }, () =>
+            runWorker()
+          )
+        );
+      } finally {
+        unsubscribeDirect?.();
+      }
 
       const completed = await api.completeUpload(init.uploadId);
       setItems((prev) => [...prev, completed.item]);
