@@ -145,7 +145,8 @@ function getLoginRequirements() {
   };
 }
 
-const MAX_MTPROTO_CHUNK_BYTES = 1024 * 1024 * 1024; // 1 GB max per chunk
+const DEFAULT_CHUNK_BYTES = 128 * 1024 * 1024; // 128 MB default per chunk
+const MAX_MTPROTO_CHUNK_BYTES = 330 * 1024 * 1024; // 330 MB max per chunk
 
 interface SavedTelegramAccount {
   account: NonNullable<StoredMtprotoConfig['account']>;
@@ -481,7 +482,7 @@ function getRawTelegramConfig(overrideAccountId?: string): StoredTelegramConfig 
       }
     : disk.mtproto || {};
   return {
-    chunkSizeBytes: disk.chunkSizeBytes || PREVIEW_CHUNK_BYTES,
+    chunkSizeBytes: disk.chunkSizeBytes || DEFAULT_CHUNK_BYTES,
     encryptUploads: Boolean(disk.encryptUploads),
     primaryAccountId: disk.primaryAccountId,
     savedAccounts: disk.savedAccounts,
@@ -524,7 +525,7 @@ function getPublicTelegramConfig(): TelegramPublicConfig {
   return {
     connected: mtConnected,
     chatId: mtConnected ? cfg.mtproto?.activeChannel?.id || null : null,
-    chunkSizeBytes: cfg.chunkSizeBytes || PREVIEW_CHUNK_BYTES,
+    chunkSizeBytes: cfg.chunkSizeBytes || DEFAULT_CHUNK_BYTES,
     encryptUploads: Boolean(cfg.encryptUploads),
     chatTitle: mtConnected ? cfg.mtproto?.activeChannel?.title || null : null,
     storageMode: mtConnected ? 'telegram_mtproto' : 'local_vault',
@@ -1529,7 +1530,7 @@ async function startServer(): Promise<void> {
     const chunkSizeBytes =
       typeof req.body?.chunkSizeBytes === 'number' && Number.isFinite(req.body.chunkSizeBytes)
         ? Math.min(MAX_MTPROTO_CHUNK_BYTES, Math.max(256 * 1024, Math.floor(req.body.chunkSizeBytes)))
-        : disk.chunkSizeBytes || PREVIEW_CHUNK_BYTES;
+        : disk.chunkSizeBytes || DEFAULT_CHUNK_BYTES;
     const encryptUploads =
       typeof req.body?.encryptUploads === 'boolean'
         ? req.body.encryptUploads
@@ -2089,7 +2090,7 @@ async function startServer(): Promise<void> {
     const chunkSize =
       Number.isFinite(requestedChunkSize) && requestedChunkSize >= 256 * 1024
         ? Math.min(MAX_MTPROTO_CHUNK_BYTES, Math.floor(requestedChunkSize))
-        : tg.chunkSizeBytes || PREVIEW_CHUNK_BYTES;
+        : tg.chunkSizeBytes || DEFAULT_CHUNK_BYTES;
 
     const totalChunks = size === 0 ? 0 : Math.ceil(size / chunkSize);
     const uploadId = `upl-${crypto.randomUUID()}`;
@@ -2122,7 +2123,7 @@ async function startServer(): Promise<void> {
   app.put(
     '/api/files/upload/:uploadId/chunk/:index',
     requireAuth,
-    express.raw({ type: 'application/octet-stream', limit: '1050mb' }),
+    express.raw({ type: 'application/octet-stream', limit: '350mb' }),
     async (req, res) => {
       const uploads = loadUploads();
       const upload = uploads[req.params.uploadId];
@@ -2512,27 +2513,30 @@ async function startServer(): Promise<void> {
   // --- Direct Android APK download & in-app update endpoints ---
   const ANDROID_APK_PATH = path.resolve(ROOT_DIR, 'downloads', 'TeloDrive.apk');
   const ANDROID_VERSION_PATH = path.resolve(ROOT_DIR, 'downloads', 'version.json');
+  const GITHUB_RELEASE_BASE = 'https://github.com/jesminevine/Telodrive/releases/latest/download';
 
   app.get('/api/app/update', (_req, res) => {
     const versionInfo = readJson<{
       versionName?: string;
       versionCode?: number;
       releaseNotes?: string;
+      apkUrl?: string;
     }>(ANDROID_VERSION_PATH, {
-      versionName: '1.0.0',
-      versionCode: 1,
+      versionName: '1.1.12',
+      versionCode: 14,
       releaseNotes: 'Latest TeloDrive Android build.',
     });
     const exists = fs.existsSync(ANDROID_APK_PATH);
     const stat = exists ? fs.statSync(ANDROID_APK_PATH) : null;
+    const remoteUrl = versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`;
     res.json({
-      latestVersion: versionInfo.versionName || '1.0.0',
-      latestVersionCode: Number(versionInfo.versionCode) || 1,
+      latestVersion: versionInfo.versionName || '1.1.12',
+      latestVersionCode: Number(versionInfo.versionCode) || 14,
       releaseNotes: versionInfo.releaseNotes || 'Latest TeloDrive Android build.',
-      apkAvailable: exists,
+      apkAvailable: true,
       sizeBytes: stat ? stat.size : 0,
       updatedAt: stat ? stat.mtime.toISOString() : null,
-      downloadUrl: exists ? '/api/downloads/android/TeloDrive.apk' : null,
+      downloadUrl: exists ? '/api/downloads/android/TeloDrive.apk' : remoteUrl,
     });
   });
 
@@ -2576,21 +2580,23 @@ async function startServer(): Promise<void> {
       version?: string;
       versionCode?: number;
       releaseNotes?: string;
+      exeUrl?: string;
     }>(WINDOWS_VERSION_PATH, {
-      version: '1.1.11',
-      versionCode: 13,
+      version: '1.1.12',
+      versionCode: 14,
       releaseNotes: 'Latest TeloDrive Windows release.',
     });
     const exists = fs.existsSync(WINDOWS_EXE_PATH);
     const stat = exists ? fs.statSync(WINDOWS_EXE_PATH) : null;
+    const remoteUrl = meta.exeUrl || `${GITHUB_RELEASE_BASE}/TeloDrive-Setup.exe`;
     res.json({
-      latestVersion: meta.version || '1.1.11',
-      latestVersionCode: Number(meta.versionCode || 13),
+      latestVersion: meta.version || '1.1.12',
+      latestVersionCode: Number(meta.versionCode || 14),
       releaseNotes: meta.releaseNotes || '',
-      exeAvailable: exists,
+      exeAvailable: true,
       sizeBytes: stat ? stat.size : 0,
       updatedAt: stat ? stat.mtime.toISOString() : null,
-      downloadUrl: exists ? '/api/downloads/windows/TeloDrive-Setup.exe' : null,
+      downloadUrl: exists ? '/api/downloads/windows/TeloDrive-Setup.exe' : remoteUrl,
     });
   });
 

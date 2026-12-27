@@ -47,9 +47,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tab, setTab] = useState<'telegram' | 'security' | 'offline'>('telegram');
 
   // Telegram storage settings
-  const [chunkMb, setChunkMb] = useState(
-    Math.max(1, Math.round(authStatus.telegram.chunkSizeBytes / (1024 * 1024)))
-  );
+  const [chunkMb, setChunkMb] = useState(() => {
+    const saved = Math.max(1, Math.round(authStatus.telegram.chunkSizeBytes / (1024 * 1024)));
+    return [50, 128, 250, 330].includes(saved) ? saved : 128;
+  });
   const [encryptUploads, setEncryptUploads] = useState(
     Boolean(authStatus.telegram.encryptUploads)
   );
@@ -624,13 +625,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) => setChunkMb(Number(e.target.value))}
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
                   >
-                    <option value={4}>4 MB (fast video seeking)</option>
-                    <option value={16}>16 MB (balanced)</option>
-                    <option value={128}>128 MB</option>
-                    <option value={256}>256 MB</option>
-                    <option value={512}>512 MB</option>
-                    <option value={1024}>1 GB (max)</option>
+                    <option value={50}>50 MB (safest on Render free tier)</option>
+                    <option value={128}>128 MB (default)</option>
+                    <option value={250}>250 MB</option>
+                    <option value={330}>330 MB (max)</option>
                   </select>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                    Default is <span className="font-medium">128 MB</span> per chunk. If an upload fails on Render free tier (512 MB RAM), switch to <span className="font-medium">50 MB</span>.
+                  </p>
                 </div>
 
                 {/* Encrypt uploads toggle */}
@@ -967,10 +969,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           ? 'Downloading installer...'
                           : Number(updateInfo.latestVersionCode) > APP_VERSION_CODE
                             ? `Download & install v${updateInfo.latestVersion}`
-                            : `Reinstall v${updateInfo.latestVersion} (${(
-                                updateInfo.sizeBytes /
-                                (1024 * 1024)
-                              ).toFixed(1)} MB)`}
+                            : updateInfo.sizeBytes > 0
+                              ? `Reinstall v${updateInfo.latestVersion} (${(
+                                  updateInfo.sizeBytes /
+                                  (1024 * 1024)
+                                ).toFixed(1)} MB)`
+                              : `Reinstall v${updateInfo.latestVersion}`}
                       </button>
                     </div>
                   )}
