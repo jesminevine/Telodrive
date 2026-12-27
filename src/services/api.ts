@@ -28,9 +28,27 @@ function readStoredToken(): string | null {
   try {
     if (typeof window === 'undefined') return null;
 
+    if (isDesktopApp()) {
+      const desktop = (
+        window as unknown as {
+          __TELODRIVE_DESKTOP__?: { getPersistedSession?: () => { token?: string | null } };
+        }
+      ).__TELODRIVE_DESKTOP__;
+      const savedFromFile = desktop?.getPersistedSession?.()?.token || null;
+      const fromStorage =
+        window.localStorage.getItem(SESSION_STORAGE_KEY) ||
+        window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      const token = fromStorage || savedFromFile;
+      if (token && !fromStorage) {
+        window.localStorage.setItem(SESSION_STORAGE_KEY, token);
+        window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+      }
+      return token;
+    }
+
     // Mobile native app: always stay logged in across app restarts.
     // App Lock protects access with a 4-6 digit PIN instead of logging out.
-    if (isNativeApp() || isDesktopApp()) {
+    if (isNativeApp()) {
       return (
         window.localStorage.getItem(SESSION_STORAGE_KEY) ||
         window.sessionStorage.getItem(SESSION_STORAGE_KEY)
@@ -56,6 +74,16 @@ export function setSessionToken(token: string | null): void {
   sessionToken = token;
   try {
     if (typeof window !== 'undefined') {
+      if (isDesktopApp()) {
+        const desktop = (
+          window as unknown as {
+            __TELODRIVE_DESKTOP__?: {
+              savePersistedSession?: (patch: { token: string | null }) => Promise<unknown>;
+            };
+          }
+        ).__TELODRIVE_DESKTOP__;
+        void desktop?.savePersistedSession?.({ token: token || null });
+      }
       if (token) {
         if (isNativeApp() || isDesktopApp()) {
           window.localStorage.setItem(SESSION_STORAGE_KEY, token);
@@ -323,11 +351,13 @@ export const api = {
 
   uploadChunk: async (uploadId: string, index: number, data: Blob, signal?: AbortSignal) => {
     const SUB_PART_BYTES = 16 * 1024 * 1024; // 16 MB max per HTTP request (safe on Render Free tier)
+    const CONCURRENCY = 3; // Upload 3 sub-parts in parallel for faster speeds
 
-    // For large chunks (>16 MB), stream in 16 MB sub-parts and commit on disk before sending to Telegram
+    // For large chunks (>16 MB), stream in parallel 16 MB sub-parts and commit on disk before sending to Telegram
     if (data.size > SUB_PART_BYTES) {
       const totalParts = Math.ceil(data.size / SUB_PART_BYTES);
-      for (let p = 0; p < totalParts; p += 1) {
+
+      const uploadOnePart = async (p: number) => {
         const start = p * SUB_PART_BYTES;
         const end = Math.min(data.size, start + SUB_PART_BYTES);
         const slice = data.slice(start, end);
@@ -339,7 +369,7 @@ export const api = {
             if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
             const res = await fetch(
               resolveApiUrl(
-                `/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/part/${p}?totalParts=${totalParts}`
+                `/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/part/${p}?totalParts=${totalParts}&partSize=${SUB_PART_BYTES}`
               ),
               {
                 method: 'PUT',
@@ -350,7 +380,9 @@ export const api = {
             );
             if (!res.ok) {
               const body = (await res.json().catch(() => ({}))) as { error?: string };
-              throw new Error(body.error || `Chunk ${index + 1} part ${p + 1}/${totalParts} failed (${res.status})`);
+              throw new Error(
+                body.error || `Chunk ${index + 1} part ${p + 1}/${totalParts} failed (${res.status})`
+              );
             }
             lastErr = null;
             break;
@@ -363,7 +395,17 @@ export const api = {
           }
         }
         if (lastErr) throw lastErr;
-      }
+      };
+
+      let nextPart = 0;
+      const workers = Array.from({ length: Math.min(CONCURRENCY, totalParts) }, async () => {
+        while (nextPart < totalParts) {
+          const p = nextPart;
+          nextPart += 1;
+          await uploadOnePart(p);
+        }
+      });
+      await Promise.all(workers);
 
       const commitHeaders = new Headers({ 'Content-Type': 'application/json' });
       if (sessionToken) commitHeaders.set('Authorization', `Bearer ${sessionToken}`);

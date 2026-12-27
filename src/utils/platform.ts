@@ -129,11 +129,28 @@ export function setConfiguredServerUrl(url: string): void {
 export function getDeviceAccountIds(): string[] {
   try {
     if (typeof window === 'undefined') return [];
+    let fromStorage: string[] = [];
     const raw = window.localStorage.getItem(DEVICE_ACCOUNTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((x) => String(x)).filter(Boolean);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        fromStorage = parsed.map((x) => String(x)).filter(Boolean);
+      }
+    }
+    if (isDesktopApp()) {
+      const desktop = (
+        window as unknown as {
+          __TELODRIVE_DESKTOP__?: { getPersistedSession?: () => { accountIds?: string[] } };
+        }
+      ).__TELODRIVE_DESKTOP__;
+      const fromFile = desktop?.getPersistedSession?.()?.accountIds || [];
+      const merged = Array.from(new Set([...fromFile, ...fromStorage].filter(Boolean)));
+      if (merged.length > fromStorage.length) {
+        window.localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(merged));
+      }
+      return merged;
+    }
+    return fromStorage;
   } catch {
     return [];
   }
@@ -146,8 +163,19 @@ export function addDeviceAccountId(id: string | number | null | undefined): void
     const str = String(id).trim();
     if (!str) return;
     const current = getDeviceAccountIds();
+    const next = current.includes(str) ? current : [...current, str];
     if (!current.includes(str)) {
-      window.localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify([...current, str]));
+      window.localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(next));
+    }
+    if (isDesktopApp()) {
+      const desktop = (
+        window as unknown as {
+          __TELODRIVE_DESKTOP__?: {
+            savePersistedSession?: (patch: { accountIds: string[] }) => Promise<unknown>;
+          };
+        }
+      ).__TELODRIVE_DESKTOP__;
+      void desktop?.savePersistedSession?.({ accountIds: next });
     }
   } catch {
     // Ignore storage errors

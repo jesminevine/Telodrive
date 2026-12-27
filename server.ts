@@ -2212,10 +2212,16 @@ async function startServer(): Promise<void> {
       const partBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const localFile = `${upload.id}_${index}.chunk`;
       const targetPath = safeChunkPath(localFile);
-      if (partIndex === 0) {
-        fs.writeFileSync(targetPath, partBuf);
-      } else {
-        fs.appendFileSync(targetPath, partBuf);
+      const partSizeParam = Number(req.query.partSize);
+      const offset =
+        Number.isFinite(partSizeParam) && partSizeParam > 0
+          ? partIndex * Math.floor(partSizeParam)
+          : partIndex * (16 * 1024 * 1024);
+      const fd = fs.openSync(targetPath, fs.existsSync(targetPath) ? 'r+' : 'w+');
+      try {
+        fs.writeSync(fd, partBuf, 0, partBuf.length, offset);
+      } finally {
+        fs.closeSync(fd);
       }
       res.json({ ok: true, index, partIndex, receivedBytes: partBuf.length });
     }

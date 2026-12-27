@@ -721,6 +721,7 @@ export async function uploadChunkViaMtproto(
       file: customFile,
       forceDocument: encrypted || totalChunks > 1,
       caption,
+      workers: 4,
     });
     return { messageId: sent.id };
   } catch (err) {

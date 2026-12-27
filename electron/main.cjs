@@ -44,6 +44,43 @@ function getSettingsPath() {
   return path.join(app.getPath('userData'), 'desktop-settings.json');
 }
 
+function getSessionPath() {
+  return path.join(app.getPath('userData'), 'desktop-session.json');
+}
+
+function loadPersistedSession() {
+  try {
+    const file = getSessionPath();
+    if (!fs.existsSync(file)) return { token: null, accountIds: [] };
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return {
+      token: typeof raw.token === 'string' && raw.token ? raw.token : null,
+      accountIds: Array.isArray(raw.accountIds) ? raw.accountIds.map(String).filter(Boolean) : [],
+    };
+  } catch {
+    return { token: null, accountIds: [] };
+  }
+}
+
+function savePersistedSession(patch) {
+  const current = loadPersistedSession();
+  const next = {
+    token: patch && 'token' in patch ? (patch.token ? String(patch.token) : null) : current.token,
+    accountIds:
+      patch && Array.isArray(patch.accountIds)
+        ? Array.from(new Set(patch.accountIds.map(String).filter(Boolean)))
+        : current.accountIds,
+  };
+  try {
+    const file = getSessionPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // Ignore write errors
+  }
+  return next;
+}
+
 function loadDesktopSettings() {
   const defaults = {
     driveLetter: 'T',
@@ -593,6 +630,12 @@ function downloadFileToTemp(fileUrl, destPath, redirects = 0) {
 }
 
 // IPC handlers
+ipcMain.on('telodrive:get-session-sync', (event) => {
+  event.returnValue = loadPersistedSession();
+});
+
+ipcMain.handle('telodrive:save-session', (_event, patch) => savePersistedSession(patch));
+
 ipcMain.handle('telodrive:install-update', async (_event, url) => {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
     throw new Error('Invalid update URL.');
