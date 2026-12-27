@@ -1,6 +1,6 @@
 {
   "versionName": "1.0.1",
   "versionCode": 15,
-  "sizeBytes": 10308922,
-  "releaseNotes": "TeloDrive v1.0.1 — Direct 1-hop uploads to Telegram on Web, Android, and Windows, 128 MB default chunk size, channel identity manifest JSON, phone + 2FA login persistence fix, Google Drive photo viewer, and restricted share links."
+  "sizeBytes": 10309375,
+  "releaseNotes": "TeloDrive v1.0.1 — Multi-connection sliding-window direct uploads to Telegram (3 WSS sockets / 12 in-flight parts on Web & Android, 4 TCP sockets / 16 in-flight parts on Windows), 128 MB default chunk size, channel identity manifest JSON, and login persistence fix."
 }

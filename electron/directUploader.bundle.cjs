@@ -1359,8 +1359,8 @@ var require_Helpers = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2._EntityType = exports2.TotalList = exports2.sleep = exports2.isArrayLike = void 0;
-    exports2.readBigIntFromBuffer = readBigIntFromBuffer;
-    exports2.generateRandomBigInt = generateRandomBigInt;
+    exports2.readBigIntFromBuffer = readBigIntFromBuffer2;
+    exports2.generateRandomBigInt = generateRandomBigInt2;
     exports2.escapeRegex = escapeRegex;
     exports2.groupBy = groupBy;
     exports2.betterConsoleLog = betterConsoleLog;
@@ -1369,7 +1369,7 @@ var require_Helpers = __commonJS({
     exports2.generateRandomLong = generateRandomLong;
     exports2.mod = mod;
     exports2.bigIntMod = bigIntMod;
-    exports2.generateRandomBytes = generateRandomBytes;
+    exports2.generateRandomBytes = generateRandomBytes2;
     exports2.stripText = stripText;
     exports2.generateKeyDataFromNonce = generateKeyDataFromNonce;
     exports2.convertToLittle = convertToLittle;
@@ -1386,7 +1386,7 @@ var require_Helpers = __commonJS({
     var big_integer_1 = __importDefault2(require_BigInteger());
     var CryptoFile_1 = __importDefault2(require_CryptoFile());
     var platform_1 = require_platform();
-    function readBigIntFromBuffer(buffer, little = true, signed = false) {
+    function readBigIntFromBuffer2(buffer, little = true, signed = false) {
       let randBuffer = Buffer.from(buffer);
       const bytesNumber = randBuffer.length;
       if (little) {
@@ -1398,8 +1398,8 @@ var require_Helpers = __commonJS({
       }
       return bigIntVar;
     }
-    function generateRandomBigInt() {
-      return readBigIntFromBuffer(generateRandomBytes(8), false);
+    function generateRandomBigInt2() {
+      return readBigIntFromBuffer2(generateRandomBytes2(8), false);
     }
     function escapeRegex(string) {
       return string.replace(/[-\/\\^$*+?.()|[\]{}]/g, "\\$&");
@@ -1459,7 +1459,7 @@ var require_Helpers = __commonJS({
       return buffer;
     }
     function generateRandomLong(signed = true) {
-      return readBigIntFromBuffer(generateRandomBytes(8), true, signed);
+      return readBigIntFromBuffer2(generateRandomBytes2(8), true, signed);
     }
     function mod(n, m) {
       return (n % m + m) % m;
@@ -1467,7 +1467,7 @@ var require_Helpers = __commonJS({
     function bigIntMod(n, m) {
       return n.remainder(m).add(m).remainder(m);
     }
-    function generateRandomBytes(count) {
+    function generateRandomBytes2(count) {
       return Buffer.from(CryptoFile_1.default.randomBytes(count));
     }
     function stripText(text, entities) {
@@ -4113,11 +4113,11 @@ var require_api = __commonJS({
     "use strict";
     var { inspect } = require_inspect();
     var bigInt = require_BigInteger();
-    var { generateRandomBytes, readBigIntFromBuffer, isArrayLike, betterConsoleLog } = require_Helpers();
+    var { generateRandomBytes: generateRandomBytes2, readBigIntFromBuffer: readBigIntFromBuffer2, isArrayLike, betterConsoleLog } = require_Helpers();
     var tlContent = require_apiTl();
     var schemeContent = require_schemaTl();
-    function generateRandomBigInt() {
-      return readBigIntFromBuffer(generateRandomBytes(8), false, true);
+    function generateRandomBigInt2() {
+      return readBigIntFromBuffer2(generateRandomBytes2(8), false, true);
     }
     var { parseTl, serializeBytes, serializeDate } = require_generationHelpers();
     var { toSignedLittleBuffer } = require_Helpers();
@@ -4331,11 +4331,11 @@ var require_api = __commonJS({
                 if (argsConfig[argName].isVector) {
                   const rands = [];
                   for (let i = 0; i < args["id"].length; i++) {
-                    rands.push(generateRandomBigInt());
+                    rands.push(generateRandomBigInt2());
                   }
                   this[argName] = rands;
                 } else {
-                  this[argName] = generateRandomBigInt();
+                  this[argName] = generateRandomBigInt2();
                 }
               } else {
                 this[argName] = args[argName];
@@ -4788,11 +4788,11 @@ var require_Mime = __commonJS({
         }
       }
     };
-    Mime.prototype.getType = function(path2) {
-      path2 = String(path2);
-      let last = path2.replace(/^.*[/\\]/, "").toLowerCase();
+    Mime.prototype.getType = function(path) {
+      path = String(path);
+      let last = path.replace(/^.*[/\\]/, "").toLowerCase();
       let ext = last.replace(/^.*\./, "").toLowerCase();
-      let hasPath = last.length < path2.length;
+      let hasPath = last.length < path.length;
       let hasDot = ext.length < last.length - 1;
       return (hasDot || !hasPath) && this._types[ext] || null;
     };
@@ -19393,8 +19393,8 @@ var require_WebSocketRouter = __commonJS({
         throw new Error("Cannot detach from server: not attached.");
       }
     };
-    WebSocketRouter.prototype.mount = function(path2, protocol, callback) {
-      if (!path2) {
+    WebSocketRouter.prototype.mount = function(path, protocol, callback) {
+      if (!path) {
         throw new Error("You must specify a path for this handler.");
       }
       if (!protocol) {
@@ -19403,24 +19403,24 @@ var require_WebSocketRouter = __commonJS({
       if (!callback) {
         throw new Error("You must specify a callback for this handler.");
       }
-      path2 = this.pathToRegExp(path2);
-      if (!(path2 instanceof RegExp)) {
+      path = this.pathToRegExp(path);
+      if (!(path instanceof RegExp)) {
         throw new Error("Path must be specified as either a string or a RegExp.");
       }
-      var pathString = path2.toString();
+      var pathString = path.toString();
       protocol = protocol.toLocaleLowerCase();
       if (this.findHandlerIndex(pathString, protocol) !== -1) {
         throw new Error("You may only mount one handler per path/protocol combination.");
       }
       this.handlers.push({
-        "path": path2,
+        "path": path,
         "pathString": pathString,
         "protocol": protocol,
         "callback": callback
       });
     };
-    WebSocketRouter.prototype.unmount = function(path2, protocol) {
-      var index = this.findHandlerIndex(this.pathToRegExp(path2).toString(), protocol);
+    WebSocketRouter.prototype.unmount = function(path, protocol) {
+      var index = this.findHandlerIndex(this.pathToRegExp(path).toString(), protocol);
       if (index !== -1) {
         this.handlers.splice(index, 1);
       } else {
@@ -19437,16 +19437,16 @@ var require_WebSocketRouter = __commonJS({
       }
       return -1;
     };
-    WebSocketRouter.prototype.pathToRegExp = function(path2) {
-      if (typeof path2 === "string") {
-        if (path2 === "*") {
-          path2 = /^.*$/;
+    WebSocketRouter.prototype.pathToRegExp = function(path) {
+      if (typeof path === "string") {
+        if (path === "*") {
+          path = /^.*$/;
         } else {
-          path2 = path2.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, "\\$&");
-          path2 = new RegExp("^" + path2 + "$");
+          path = path.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, "\\$&");
+          path = new RegExp("^" + path + "$");
         }
       }
-      return path2;
+      return path;
     };
     WebSocketRouter.prototype.handleRequest = function(request) {
       var requestedProtocols = request.requestedProtocols;
@@ -20352,22 +20352,22 @@ function __disposeResources(env) {
   }
   return next();
 }
-function __rewriteRelativeImportExtension(path2, preserveJsx, extraExtensions, ignoreCase) {
-  if (typeof path2 === "string" && /^\.\.?\//.test(path2)) {
+function __rewriteRelativeImportExtension(path, preserveJsx, extraExtensions, ignoreCase) {
+  if (typeof path === "string" && /^\.\.?\//.test(path)) {
     if (extraExtensions) {
       for (var extension in extraExtensions) {
-        var suffix = path2.slice(-extension.length);
+        var suffix = path.slice(-extension.length);
         if (suffix === extension || ignoreCase && suffix.toLowerCase() === extension.toLowerCase()) {
           var output = extraExtensions[extension];
-          return output === extension ? path2 : path2.slice(0, -extension.length) + output;
+          return output === extension ? path : path.slice(0, -extension.length) + output;
         }
       }
     }
-    return path2.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function(m, tsx, d, ext, cm) {
+    return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function(m, tsx, d, ext, cm) {
       return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : d + ext + "." + cm.toLowerCase() + "js";
     });
   }
-  return path2;
+  return path;
 }
 var extendStatics, __assign, __createBinding, __setModuleDefault, ownKeys, _SuppressedError, tslib_es6_default;
 var init_tslib_es6 = __esm({
@@ -27529,14 +27529,14 @@ var require_polyfills = __commonJS({
       fs2.fstatSync = statFixSync(fs2.fstatSync);
       fs2.lstatSync = statFixSync(fs2.lstatSync);
       if (fs2.chmod && !fs2.lchmod) {
-        fs2.lchmod = function(path2, mode, cb) {
+        fs2.lchmod = function(path, mode, cb) {
           if (cb) process.nextTick(cb);
         };
         fs2.lchmodSync = function() {
         };
       }
       if (fs2.chown && !fs2.lchown) {
-        fs2.lchown = function(path2, uid, gid, cb) {
+        fs2.lchown = function(path, uid, gid, cb) {
           if (cb) process.nextTick(cb);
         };
         fs2.lchownSync = function() {
@@ -27603,9 +27603,9 @@ var require_polyfills = __commonJS({
         };
       })(fs2.readSync);
       function patchLchmod(fs3) {
-        fs3.lchmod = function(path2, mode, callback) {
+        fs3.lchmod = function(path, mode, callback) {
           fs3.open(
-            path2,
+            path,
             constants.O_WRONLY | constants.O_SYMLINK,
             mode,
             function(err, fd) {
@@ -27621,8 +27621,8 @@ var require_polyfills = __commonJS({
             }
           );
         };
-        fs3.lchmodSync = function(path2, mode) {
-          var fd = fs3.openSync(path2, constants.O_WRONLY | constants.O_SYMLINK, mode);
+        fs3.lchmodSync = function(path, mode) {
+          var fd = fs3.openSync(path, constants.O_WRONLY | constants.O_SYMLINK, mode);
           var threw = true;
           var ret;
           try {
@@ -27643,8 +27643,8 @@ var require_polyfills = __commonJS({
       }
       function patchLutimes(fs3) {
         if (constants.hasOwnProperty("O_SYMLINK") && fs3.futimes) {
-          fs3.lutimes = function(path2, at, mt, cb) {
-            fs3.open(path2, constants.O_SYMLINK, function(er, fd) {
+          fs3.lutimes = function(path, at, mt, cb) {
+            fs3.open(path, constants.O_SYMLINK, function(er, fd) {
               if (er) {
                 if (cb) cb(er);
                 return;
@@ -27656,8 +27656,8 @@ var require_polyfills = __commonJS({
               });
             });
           };
-          fs3.lutimesSync = function(path2, at, mt) {
-            var fd = fs3.openSync(path2, constants.O_SYMLINK);
+          fs3.lutimesSync = function(path, at, mt) {
+            var fd = fs3.openSync(path, constants.O_SYMLINK);
             var ret;
             var threw = true;
             try {
@@ -27775,11 +27775,11 @@ var require_legacy_streams = __commonJS({
         ReadStream,
         WriteStream
       };
-      function ReadStream(path2, options) {
-        if (!(this instanceof ReadStream)) return new ReadStream(path2, options);
+      function ReadStream(path, options) {
+        if (!(this instanceof ReadStream)) return new ReadStream(path, options);
         Stream.call(this);
         var self2 = this;
-        this.path = path2;
+        this.path = path;
         this.fd = null;
         this.readable = true;
         this.paused = false;
@@ -27824,10 +27824,10 @@ var require_legacy_streams = __commonJS({
           self2._read();
         });
       }
-      function WriteStream(path2, options) {
-        if (!(this instanceof WriteStream)) return new WriteStream(path2, options);
+      function WriteStream(path, options) {
+        if (!(this instanceof WriteStream)) return new WriteStream(path, options);
         Stream.call(this);
-        this.path = path2;
+        this.path = path;
         this.fd = null;
         this.writable = true;
         this.flags = "w";
@@ -27970,14 +27970,14 @@ var require_graceful_fs = __commonJS({
       fs3.createWriteStream = createWriteStream;
       var fs$readFile = fs3.readFile;
       fs3.readFile = readFile;
-      function readFile(path2, options, cb) {
+      function readFile(path, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
-        return go$readFile(path2, options, cb);
-        function go$readFile(path3, options2, cb2, startTime) {
-          return fs$readFile(path3, options2, function(err) {
+        return go$readFile(path, options, cb);
+        function go$readFile(path2, options2, cb2, startTime) {
+          return fs$readFile(path2, options2, function(err) {
             if (err && (err.code === "EMFILE" || err.code === "ENFILE"))
-              enqueue([go$readFile, [path3, options2, cb2], err, startTime || Date.now(), Date.now()]);
+              enqueue([go$readFile, [path2, options2, cb2], err, startTime || Date.now(), Date.now()]);
             else {
               if (typeof cb2 === "function")
                 cb2.apply(this, arguments);
@@ -27987,14 +27987,14 @@ var require_graceful_fs = __commonJS({
       }
       var fs$writeFile = fs3.writeFile;
       fs3.writeFile = writeFile;
-      function writeFile(path2, data, options, cb) {
+      function writeFile(path, data, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
-        return go$writeFile(path2, data, options, cb);
-        function go$writeFile(path3, data2, options2, cb2, startTime) {
-          return fs$writeFile(path3, data2, options2, function(err) {
+        return go$writeFile(path, data, options, cb);
+        function go$writeFile(path2, data2, options2, cb2, startTime) {
+          return fs$writeFile(path2, data2, options2, function(err) {
             if (err && (err.code === "EMFILE" || err.code === "ENFILE"))
-              enqueue([go$writeFile, [path3, data2, options2, cb2], err, startTime || Date.now(), Date.now()]);
+              enqueue([go$writeFile, [path2, data2, options2, cb2], err, startTime || Date.now(), Date.now()]);
             else {
               if (typeof cb2 === "function")
                 cb2.apply(this, arguments);
@@ -28005,14 +28005,14 @@ var require_graceful_fs = __commonJS({
       var fs$appendFile = fs3.appendFile;
       if (fs$appendFile)
         fs3.appendFile = appendFile;
-      function appendFile(path2, data, options, cb) {
+      function appendFile(path, data, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
-        return go$appendFile(path2, data, options, cb);
-        function go$appendFile(path3, data2, options2, cb2, startTime) {
-          return fs$appendFile(path3, data2, options2, function(err) {
+        return go$appendFile(path, data, options, cb);
+        function go$appendFile(path2, data2, options2, cb2, startTime) {
+          return fs$appendFile(path2, data2, options2, function(err) {
             if (err && (err.code === "EMFILE" || err.code === "ENFILE"))
-              enqueue([go$appendFile, [path3, data2, options2, cb2], err, startTime || Date.now(), Date.now()]);
+              enqueue([go$appendFile, [path2, data2, options2, cb2], err, startTime || Date.now(), Date.now()]);
             else {
               if (typeof cb2 === "function")
                 cb2.apply(this, arguments);
@@ -28043,31 +28043,31 @@ var require_graceful_fs = __commonJS({
       var fs$readdir = fs3.readdir;
       fs3.readdir = readdir;
       var noReaddirOptionVersions = /^v[0-5]\./;
-      function readdir(path2, options, cb) {
+      function readdir(path, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
-        var go$readdir = noReaddirOptionVersions.test(process.version) ? function go$readdir2(path3, options2, cb2, startTime) {
-          return fs$readdir(path3, fs$readdirCallback(
-            path3,
+        var go$readdir = noReaddirOptionVersions.test(process.version) ? function go$readdir2(path2, options2, cb2, startTime) {
+          return fs$readdir(path2, fs$readdirCallback(
+            path2,
             options2,
             cb2,
             startTime
           ));
-        } : function go$readdir2(path3, options2, cb2, startTime) {
-          return fs$readdir(path3, options2, fs$readdirCallback(
-            path3,
+        } : function go$readdir2(path2, options2, cb2, startTime) {
+          return fs$readdir(path2, options2, fs$readdirCallback(
+            path2,
             options2,
             cb2,
             startTime
           ));
         };
-        return go$readdir(path2, options, cb);
-        function fs$readdirCallback(path3, options2, cb2, startTime) {
+        return go$readdir(path, options, cb);
+        function fs$readdirCallback(path2, options2, cb2, startTime) {
           return function(err, files) {
             if (err && (err.code === "EMFILE" || err.code === "ENFILE"))
               enqueue([
                 go$readdir,
-                [path3, options2, cb2],
+                [path2, options2, cb2],
                 err,
                 startTime || Date.now(),
                 Date.now()
@@ -28138,7 +28138,7 @@ var require_graceful_fs = __commonJS({
         enumerable: true,
         configurable: true
       });
-      function ReadStream(path2, options) {
+      function ReadStream(path, options) {
         if (this instanceof ReadStream)
           return fs$ReadStream.apply(this, arguments), this;
         else
@@ -28158,7 +28158,7 @@ var require_graceful_fs = __commonJS({
           }
         });
       }
-      function WriteStream(path2, options) {
+      function WriteStream(path, options) {
         if (this instanceof WriteStream)
           return fs$WriteStream.apply(this, arguments), this;
         else
@@ -28176,22 +28176,22 @@ var require_graceful_fs = __commonJS({
           }
         });
       }
-      function createReadStream(path2, options) {
-        return new fs3.ReadStream(path2, options);
+      function createReadStream(path, options) {
+        return new fs3.ReadStream(path, options);
       }
-      function createWriteStream(path2, options) {
-        return new fs3.WriteStream(path2, options);
+      function createWriteStream(path, options) {
+        return new fs3.WriteStream(path, options);
       }
       var fs$open = fs3.open;
       fs3.open = open;
-      function open(path2, flags, mode, cb) {
+      function open(path, flags, mode, cb) {
         if (typeof mode === "function")
           cb = mode, mode = null;
-        return go$open(path2, flags, mode, cb);
-        function go$open(path3, flags2, mode2, cb2, startTime) {
-          return fs$open(path3, flags2, mode2, function(err, fd) {
+        return go$open(path, flags, mode, cb);
+        function go$open(path2, flags2, mode2, cb2, startTime) {
+          return fs$open(path2, flags2, mode2, function(err, fd) {
             if (err && (err.code === "EMFILE" || err.code === "ENFILE"))
-              enqueue([go$open, [path3, flags2, mode2, cb2], err, startTime || Date.now(), Date.now()]);
+              enqueue([go$open, [path2, flags2, mode2, cb2], err, startTime || Date.now(), Date.now()]);
             else {
               if (typeof cb2 === "function")
                 cb2.apply(this, arguments);
@@ -28572,7 +28572,7 @@ var require_write_file_atomic = __commonJS({
 var require_LocalStorage = __commonJS({
   "node_modules/node-localstorage/LocalStorage.js"(exports2) {
     (function() {
-      var JSONStorage, KEY_FOR_EMPTY_STRING, LocalStorage, MetaKey, QUOTA_EXCEEDED_ERR, StorageEvent, _emptyDirectory, _escapeKey, _rm, createMap, events, fs2, path2, writeSync, extend = function(child, parent) {
+      var JSONStorage, KEY_FOR_EMPTY_STRING, LocalStorage, MetaKey, QUOTA_EXCEEDED_ERR, StorageEvent, _emptyDirectory, _escapeKey, _rm, createMap, events, fs2, path, writeSync, extend = function(child, parent) {
         for (var key in parent) {
           if (hasProp.call(parent, key)) child[key] = parent[key];
         }
@@ -28584,7 +28584,7 @@ var require_LocalStorage = __commonJS({
         child.__super__ = parent.prototype;
         return child;
       }, hasProp = {}.hasOwnProperty;
-      path2 = require("path");
+      path = require("path");
       fs2 = require("fs");
       events = require("events");
       writeSync = require_write_file_atomic().sync;
@@ -28595,7 +28595,7 @@ var require_LocalStorage = __commonJS({
         results = [];
         for (i = 0, len = ref.length; i < len; i++) {
           p = ref[i];
-          results.push(_rm(path2.join(target, p)));
+          results.push(_rm(path.join(target, p)));
         }
         return results;
       };
@@ -28670,7 +28670,7 @@ var require_LocalStorage = __commonJS({
           if (!(this instanceof LocalStorage2)) {
             return new LocalStorage2(this._location, this.quota);
           }
-          this._location = path2.resolve(this._location);
+          this._location = path.resolve(this._location);
           if (instanceMap[this._location] != null) {
             return instanceMap[this._location];
           }
@@ -28757,7 +28757,7 @@ var require_LocalStorage = __commonJS({
           }
           key = _escapeKey(key);
           encodedKey = encodeURIComponent(key).replace(/[!'()]/g, escape).replace(/\*/g, "%2A");
-          filename = path2.join(this._location, encodedKey);
+          filename = path.join(this._location, encodedKey);
           valueString = "" + value;
           valueStringLength = valueString.length;
           metaKey = this._metaKeyMap[key];
@@ -28790,7 +28790,7 @@ var require_LocalStorage = __commonJS({
           key = _escapeKey(key);
           metaKey = this._metaKeyMap[key];
           if (!!metaKey) {
-            filename = path2.join(this._location, metaKey.key);
+            filename = path.join(this._location, metaKey.key);
             return fs2.readFileSync(filename, "utf8");
           } else {
             return null;
@@ -28799,7 +28799,7 @@ var require_LocalStorage = __commonJS({
         LocalStorage2.prototype._getStat = function(key) {
           var filename;
           key = _escapeKey(key);
-          filename = path2.join(this._location, encodeURIComponent(key));
+          filename = path.join(this._location, encodeURIComponent(key));
           try {
             return fs2.statSync(filename);
           } catch (error) {
@@ -28819,7 +28819,7 @@ var require_LocalStorage = __commonJS({
             delete this._metaKeyMap[key];
             this.length -= 1;
             this._bytesInUse -= metaKey.size;
-            filename = path2.join(this._location, metaKey.key);
+            filename = path.join(this._location, metaKey.key);
             this._keys.splice(metaKey.index, 1);
             ref = this._metaKeyMap;
             for (k in ref) {
@@ -29041,8 +29041,8 @@ var require_os = __commonJS({
       return result;
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
-    var os2 = __importStar2(require("os"));
-    exports2.default = os2;
+    var os = __importStar2(require("os"));
+    exports2.default = os;
   }
 });
 
@@ -32372,15 +32372,15 @@ var require_uploads = __commonJS({
     var messageParse_1 = require_messageParse();
     var messages_1 = require_messages2();
     var big_integer_1 = __importDefault2(require_BigInteger());
-    var CustomFile2 = class {
-      constructor(name, size, path2, buffer) {
+    var CustomFile = class {
+      constructor(name, size, path, buffer) {
         this.name = name;
         this.size = size;
-        this.path = path2;
+        this.path = path;
         this.buffer = buffer;
       }
     };
-    exports2.CustomFile = CustomFile2;
+    exports2.CustomFile = CustomFile;
     var CustomBuffer = class {
       constructor(options) {
         this.options = options;
@@ -32404,14 +32404,14 @@ var require_uploads = __commonJS({
       }
     };
     var KB_TO_BYTES = 1024;
-    var LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
+    var LARGE_FILE_THRESHOLD2 = 10 * 1024 * 1024;
     var UPLOAD_TIMEOUT = 15 * 1e3;
     var DISCONNECT_SLEEP = 1e3;
     var BUFFER_SIZE_2GB = 2 ** 31;
     var BUFFER_SIZE_20MB = 20 * 1024 * 1024;
     async function getFileBuffer(file, fileSize, maxBufferSize) {
       const options = {};
-      if (fileSize > maxBufferSize && file instanceof CustomFile2) {
+      if (fileSize > maxBufferSize && file instanceof CustomFile) {
         options.filePath = file.path;
       } else {
         options.buffer = Buffer.from(await fileToBuffer(file));
@@ -32423,7 +32423,7 @@ var require_uploads = __commonJS({
       let { workers } = fileParams;
       const { name, size } = file;
       const fileId = (0, Helpers_1.readBigIntFromBuffer)((0, Helpers_1.generateRandomBytes)(8), true, true);
-      const isLarge = size > LARGE_FILE_THRESHOLD;
+      const isLarge = size > LARGE_FILE_THRESHOLD2;
       const partSize = (0, Utils_1.getAppropriatedPartSize)((0, big_integer_1.default)(size)) * KB_TO_BYTES;
       const partCount = Math.floor((size + partSize - 1) / partSize);
       const buffer = await getFileBuffer(file, size, fileParams.maxBufferSize || BUFFER_SIZE_20MB - 1);
@@ -32511,7 +32511,7 @@ var require_uploads = __commonJS({
       if (asImage == void 0) {
         asImage = isImage && !forceDocument;
       }
-      if (typeof file == "object" && !Buffer.isBuffer(file) && !(file instanceof tl_1.Api.InputFile) && !(file instanceof tl_1.Api.InputFileBig) && !(file instanceof CustomFile2) && !("read" in file)) {
+      if (typeof file == "object" && !Buffer.isBuffer(file) && !(file instanceof tl_1.Api.InputFile) && !(file instanceof tl_1.Api.InputFileBig) && !(file instanceof CustomFile) && !("read" in file)) {
         try {
           return {
             fileHandle: void 0,
@@ -32546,8 +32546,8 @@ var require_uploads = __commonJS({
         }
       } else if (!(typeof file == "string") || (await fs_1.promises.lstat(file)).isFile()) {
         if (typeof file == "string") {
-          createdFile = new CustomFile2(path_1.default.basename(file), (await fs_1.promises.stat(file)).size, file);
-        } else if (typeof File !== "undefined" && file instanceof File || file instanceof CustomFile2) {
+          createdFile = new CustomFile(path_1.default.basename(file), (await fs_1.promises.stat(file)).size, file);
+        } else if (typeof File !== "undefined" && file instanceof File || file instanceof CustomFile) {
           createdFile = file;
         } else {
           let name;
@@ -32557,7 +32557,7 @@ var require_uploads = __commonJS({
             name = "unnamed";
           }
           if (Buffer.isBuffer(file)) {
-            createdFile = new CustomFile2(name, file.length, "", file);
+            createdFile = new CustomFile(name, file.length, "", file);
           }
         }
         if (!createdFile) {
@@ -32595,7 +32595,7 @@ var require_uploads = __commonJS({
           uploadedThumb = void 0;
         } else {
           if (typeof thumb == "string") {
-            uploadedThumb = new CustomFile2(path_1.default.basename(thumb), (await fs_1.promises.stat(thumb)).size, thumb);
+            uploadedThumb = new CustomFile(path_1.default.basename(thumb), (await fs_1.promises.stat(thumb)).size, thumb);
           } else if (typeof File !== "undefined" && thumb instanceof File) {
             uploadedThumb = thumb;
           } else {
@@ -32606,7 +32606,7 @@ var require_uploads = __commonJS({
               name = "unnamed";
             }
             if (Buffer.isBuffer(thumb)) {
-              uploadedThumb = new CustomFile2(name, thumb.length, "", thumb);
+              uploadedThumb = new CustomFile(name, thumb.length, "", thumb);
             }
           }
           if (!uploadedThumb) {
@@ -32805,7 +32805,7 @@ var require_uploads = __commonJS({
     function fileToBuffer(file) {
       if (typeof File !== "undefined" && file instanceof File) {
         return new Response(file).arrayBuffer();
-      } else if (file instanceof CustomFile2) {
+      } else if (file instanceof CustomFile) {
         if (file.buffer != void 0) {
           return file.buffer;
         } else {
@@ -36139,36 +36139,56 @@ __export(directUploader_exports, {
 module.exports = __toCommonJS(directUploader_exports);
 var import_crypto = __toESM(require("crypto"), 1);
 var import_fs = __toESM(require("fs"), 1);
-var import_os = __toESM(require("os"), 1);
-var import_path = __toESM(require("path"), 1);
 var import_telegram = __toESM(require_telegram(), 1);
-var import_uploads = __toESM(require_uploads(), 1);
+var import_Helpers = __toESM(require_Helpers(), 1);
 var import_sessions = __toESM(require_sessions(), 1);
-var clientPool = /* @__PURE__ */ new Map();
-async function getPooledClient(apiId, apiHash, sessionString) {
-  const key = `${apiId}:${sessionString.slice(-20)}`;
-  const existing = clientPool.get(key);
-  if (existing && existing.connected) {
-    return existing;
-  }
-  if (existing) {
-    clientPool.delete(key);
-    try {
-      await existing.disconnect();
-    } catch {
+var PART_SIZE = 512 * 1024;
+var LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
+var NUM_CONNECTIONS = 4;
+var IN_FLIGHT_PER_CONNECTION = 4;
+var poolCache = /* @__PURE__ */ new Map();
+function generateRandomBigInt() {
+  return (0, import_Helpers.readBigIntFromBuffer)((0, import_Helpers.generateRandomBytes)(8), true, true);
+}
+async function createTcpClient(apiId, apiHash, sessionString) {
+  const client = new import_telegram.TelegramClient(
+    new import_sessions.StringSession(sessionString),
+    Number(apiId),
+    String(apiHash),
+    {
+      connectionRetries: 4,
+      retryDelay: 400,
+      autoReconnect: false,
+      useWSS: false,
+      timeout: 45
     }
-  }
-  const client = new import_telegram.TelegramClient(new import_sessions.StringSession(sessionString), Number(apiId), String(apiHash), {
-    connectionRetries: 4,
-    retryDelay: 500,
-    autoReconnect: false,
-    useWSS: false,
-    timeout: 45
-  });
+  );
   client._loopStarted = true;
   await client.connect();
-  clientPool.set(key, client);
   return client;
+}
+async function getClientPool(apiId, apiHash, sessionString) {
+  const key = `${apiId}:${sessionString.slice(-20)}`;
+  let pool = poolCache.get(key);
+  if (pool && pool.length === NUM_CONNECTIONS && pool.every((c) => c.connected)) {
+    return pool;
+  }
+  if (pool) {
+    poolCache.delete(key);
+    await Promise.all(
+      pool.map(async (c) => {
+        try {
+          await c.disconnect();
+        } catch {
+        }
+      })
+    );
+  }
+  pool = await Promise.all(
+    Array.from({ length: NUM_CONNECTIONS }, () => createTcpClient(apiId, apiHash, sessionString))
+  );
+  poolCache.set(key, pool);
+  return pool;
 }
 function hashFileRange(filePath, start, length) {
   return new Promise((resolve, reject) => {
@@ -36180,6 +36200,18 @@ function hashFileRange(filePath, start, length) {
     rs.on("data", (chunk) => hash.update(chunk));
     rs.on("end", () => resolve(hash.digest("hex").slice(0, 16)));
     rs.on("error", reject);
+  });
+}
+function readSlice(fd, offset, length) {
+  return new Promise((resolve, reject) => {
+    const buf = Buffer.allocUnsafe(length);
+    import_fs.default.read(fd, buf, 0, length, offset, (err, bytesRead) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve(bytesRead === length ? buf : buf.subarray(0, bytesRead));
+    });
   });
 }
 async function directUploadChunk(opts, onProgress) {
@@ -36204,42 +36236,73 @@ async function directUploadChunk(opts, onProgress) {
   if (actualSize <= 0) {
     throw new Error("Empty chunk size for direct upload.");
   }
-  let uploadFilePath = filePath;
-  let tempPath = null;
-  if (totalChunks > 1 || actualStart !== 0 || actualSize !== stat.size) {
-    tempPath = import_path.default.join(import_os.default.tmpdir(), `telodrive-part-${chunkIndex}-${Date.now()}.tmp`);
-    await new Promise((resolve, reject) => {
-      const rs = import_fs.default.createReadStream(filePath, {
-        start: actualStart,
-        end: actualStart + actualSize - 1
-      });
-      const ws = import_fs.default.createWriteStream(tempPath);
-      rs.on("error", reject);
-      ws.on("error", reject);
-      ws.on("finish", resolve);
-      rs.pipe(ws);
-    });
-    uploadFilePath = tempPath;
-  }
   const key = `${apiId}:${sessionString.slice(-20)}`;
-  let client;
+  const isLarge = actualSize > LARGE_FILE_THRESHOLD;
+  const partCount = Math.ceil(actualSize / PART_SIZE);
+  const fileId = generateRandomBigInt();
+  const partName = totalChunks === 1 ? fileName : `${fileName}.part${String(chunkIndex).padStart(4, "0")}`;
+  const peer = `-100${String(channelId).replace(/^-100/, "")}`;
+  const caption = totalChunks === 1 ? fileName : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
+  const sha256Promise = hashFileRange(filePath, actualStart, actualSize);
+  const clients = await getClientPool(apiId, apiHash, sessionString);
+  const fd = import_fs.default.openSync(filePath, "r");
+  let nextPart = 0;
+  let bytesUploaded = 0;
+  let lastProgressEmit = 0;
   try {
-    const sha256 = await hashFileRange(uploadFilePath, 0, actualSize);
-    client = await getPooledClient(apiId, apiHash, sessionString);
-    const partName = totalChunks === 1 ? fileName : `${fileName}.part${String(chunkIndex).padStart(4, "0")}`;
-    const peer = `-100${String(channelId).replace(/^-100/, "")}`;
-    const caption = totalChunks === 1 ? fileName : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
-    const customFile = new import_uploads.CustomFile(partName, actualSize, uploadFilePath);
-    const sent = await client.sendFile(peer, {
-      file: customFile,
-      forceDocument: totalChunks > 1,
-      caption,
-      workers: 16,
-      progressCallback: (fraction) => {
-        if (typeof onProgress === "function" && Number.isFinite(fraction)) {
-          onProgress(Math.round(actualSize * Math.min(1, Math.max(0, fraction))));
+    const runWorker = async (workerIdx) => {
+      const client = clients[workerIdx % clients.length];
+      while (true) {
+        const partIdx = nextPart;
+        if (partIdx >= partCount) return;
+        nextPart += 1;
+        const offset = actualStart + partIdx * PART_SIZE;
+        const length = Math.min(PART_SIZE, actualSize - partIdx * PART_SIZE);
+        const bytes = await readSlice(fd, offset, length);
+        let lastErr = null;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          try {
+            await client.invoke(
+              isLarge ? new import_telegram.Api.upload.SaveBigFilePart({
+                fileId,
+                filePart: partIdx,
+                fileTotalParts: partCount,
+                bytes
+              }) : new import_telegram.Api.upload.SaveFilePart({
+                fileId,
+                filePart: partIdx,
+                bytes
+              })
+            );
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const waitSec = err && typeof err.seconds === "number" ? err.seconds : 0;
+            if (waitSec > 0) {
+              await new Promise((r) => setTimeout(r, waitSec * 1e3));
+            } else {
+              await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+            }
+          }
+        }
+        if (lastErr) throw lastErr;
+        bytesUploaded += length;
+        const now = Date.now();
+        if (typeof onProgress === "function" && (now - lastProgressEmit > 120 || bytesUploaded >= actualSize)) {
+          lastProgressEmit = now;
+          onProgress(bytesUploaded);
         }
       }
+    };
+    const totalWorkers = Math.min(NUM_CONNECTIONS * IN_FLIGHT_PER_CONNECTION, partCount);
+    await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
+    const sha256 = await sha256Promise;
+    const inputFile = isLarge ? new import_telegram.Api.InputFileBig({ id: fileId, parts: partCount, name: partName }) : new import_telegram.Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: "" });
+    const sent = await clients[0].sendFile(peer, {
+      file: inputFile,
+      forceDocument: totalChunks > 1,
+      caption
     });
     return {
       ok: true,
@@ -36248,18 +36311,20 @@ async function directUploadChunk(opts, onProgress) {
       sha256
     };
   } catch (err) {
-    if (client) {
-      clientPool.delete(key);
-      try {
-        await client.disconnect();
-      } catch {
-      }
-    }
+    poolCache.delete(key);
+    await Promise.all(
+      clients.map(async (c) => {
+        try {
+          await c.disconnect();
+        } catch {
+        }
+      })
+    );
     throw err;
   } finally {
-    if (tempPath) {
-      import_fs.default.unlink(tempPath, () => {
-      });
+    try {
+      import_fs.default.closeSync(fd);
+    } catch {
     }
   }
 }

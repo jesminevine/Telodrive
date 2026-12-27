@@ -5,37 +5,33 @@ if (typeof globalThis !== 'undefined' && !(globalThis as unknown as { Buffer?: t
   (globalThis as unknown as { Buffer?: typeof Buffer }).Buffer = Buffer;
 }
 
-import { TelegramClient } from 'telegram';
-import { CustomFile } from 'telegram/client/uploads';
+import { Api, TelegramClient } from 'telegram';
+import { generateRandomBytes, readBigIntFromBuffer } from 'telegram/Helpers';
 import { StringSession } from 'telegram/sessions';
 
-const pooledClients = new Map<string, TelegramClient>();
+const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
+const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
+const NUM_CONNECTIONS = 3; // 3 independent WSS MTProto sockets
+const IN_FLIGHT_PER_CONNECTION = 4; // 12 total 512 KB parts continuously in flight
 
-async function getPooledBrowserClient(
+const poolCache = new Map<string, TelegramClient[]>();
+
+function generateRandomBigInt() {
+  return readBigIntFromBuffer(generateRandomBytes(8), true, true);
+}
+
+async function createWssClient(
   apiId: number,
   apiHash: string,
   sessionString: string
 ): Promise<TelegramClient> {
-  const key = `${apiId}:${sessionString.slice(-20)}`;
-  const existing = pooledClients.get(key);
-  if (existing && existing.connected) {
-    return existing;
-  }
-  if (existing) {
-    pooledClients.delete(key);
-    try {
-      await existing.disconnect();
-    } catch {
-      // Ignore
-    }
-  }
   const client = new TelegramClient(
     new StringSession(sessionString),
     Number(apiId),
     String(apiHash),
     {
       connectionRetries: 4,
-      retryDelay: 500,
+      retryDelay: 400,
       autoReconnect: false,
       useWSS: true,
       timeout: 45,
@@ -43,8 +39,36 @@ async function getPooledBrowserClient(
   );
   (client as unknown as { _loopStarted?: boolean })._loopStarted = true;
   await client.connect();
-  pooledClients.set(key, client);
   return client;
+}
+
+async function getClientPool(
+  apiId: number,
+  apiHash: string,
+  sessionString: string
+): Promise<TelegramClient[]> {
+  const key = `${apiId}:${sessionString.slice(-20)}`;
+  let pool = poolCache.get(key);
+  if (pool && pool.length === NUM_CONNECTIONS && pool.every((c) => c.connected)) {
+    return pool;
+  }
+  if (pool) {
+    poolCache.delete(key);
+    await Promise.all(
+      pool.map(async (c) => {
+        try {
+          await c.disconnect();
+        } catch {
+          // Ignore
+        }
+      })
+    );
+  }
+  pool = await Promise.all(
+    Array.from({ length: NUM_CONNECTIONS }, () => createWssClient(apiId, apiHash, sessionString))
+  );
+  poolCache.set(key, pool);
+  return pool;
 }
 
 async function computeSha256Prefix(bytes: Uint8Array): Promise<string> {
@@ -88,49 +112,116 @@ export async function directBrowserUploadChunk(opts: {
   const key = `${apiId}:${sessionString.slice(-20)}`;
   const arrayBuf = await blob.arrayBuffer();
   const dataBuf = Buffer.from(arrayBuf);
-  const sha256 = await computeSha256Prefix(new Uint8Array(arrayBuf));
+  const actualSize = dataBuf.length;
+  const sha256Promise = computeSha256Prefix(new Uint8Array(arrayBuf));
 
-  let client: TelegramClient | undefined;
+  const isLarge = actualSize > LARGE_FILE_THRESHOLD;
+  const partCount = Math.ceil(actualSize / PART_SIZE);
+  const fileId = generateRandomBigInt();
+  const partName =
+    totalChunks === 1
+      ? fileName
+      : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
+  const peer = `-100${String(channelId).replace(/^-100/, '')}`;
+  const caption =
+    totalChunks === 1
+      ? fileName
+      : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
+
+  const clients = await getClientPool(apiId, apiHash, sessionString);
+  let nextPart = 0;
+  let bytesUploaded = 0;
+  let lastProgressEmit = 0;
+
   try {
-    client = await getPooledBrowserClient(apiId, apiHash, sessionString);
-    const partName =
-      totalChunks === 1
-        ? fileName
-        : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
-    const peer = `-100${String(channelId).replace(/^-100/, '')}`;
-    const caption =
-      totalChunks === 1
-        ? fileName
-        : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
+    const runWorker = async (workerIdx: number) => {
+      const client = clients[workerIdx % clients.length];
+      while (true) {
+        const partIdx = nextPart;
+        if (partIdx >= partCount) return;
+        nextPart += 1;
 
-    const customFile = new CustomFile(partName, dataBuf.length, '', dataBuf);
-    const sent = await client.sendFile(peer, {
-      file: customFile,
+        const start = partIdx * PART_SIZE;
+        const end = Math.min(actualSize, start + PART_SIZE);
+        const bytes = dataBuf.subarray(start, end);
+
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          try {
+            await client.invoke(
+              isLarge
+                ? new Api.upload.SaveBigFilePart({
+                    fileId,
+                    filePart: partIdx,
+                    fileTotalParts: partCount,
+                    bytes,
+                  })
+                : new Api.upload.SaveFilePart({
+                    fileId,
+                    filePart: partIdx,
+                    bytes,
+                  })
+            );
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const waitSec =
+              err && typeof (err as { seconds?: number }).seconds === 'number'
+                ? (err as { seconds: number }).seconds
+                : 0;
+            if (waitSec > 0) {
+              await new Promise((r) => setTimeout(r, waitSec * 1000));
+            } else {
+              await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+            }
+          }
+        }
+        if (lastErr) throw lastErr;
+
+        bytesUploaded += end - start;
+        const now = Date.now();
+        if (
+          typeof onProgress === 'function' &&
+          (now - lastProgressEmit > 120 || bytesUploaded >= actualSize)
+        ) {
+          lastProgressEmit = now;
+          onProgress(bytesUploaded);
+        }
+      }
+    };
+
+    const totalWorkers = Math.min(NUM_CONNECTIONS * IN_FLIGHT_PER_CONNECTION, partCount);
+    await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
+
+    const sha256 = await sha256Promise;
+    const inputFile = isLarge
+      ? new Api.InputFileBig({ id: fileId, parts: partCount, name: partName })
+      : new Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: '' });
+
+    const sent = await clients[0].sendFile(peer, {
+      file: inputFile,
       forceDocument: totalChunks > 1,
       caption,
-      workers: 8,
-      progressCallback: (fraction: number) => {
-        if (typeof onProgress === 'function' && Number.isFinite(fraction)) {
-          onProgress(Math.round(dataBuf.length * Math.min(1, Math.max(0, fraction))));
-        }
-      },
     });
 
     return {
       ok: true,
       telegramMessageId: sent.id,
-      size: dataBuf.length,
+      size: actualSize,
       sha256,
     };
   } catch (err) {
-    if (client) {
-      pooledClients.delete(key);
-      try {
-        await client.disconnect();
-      } catch {
-        // Ignore
-      }
-    }
+    poolCache.delete(key);
+    await Promise.all(
+      clients.map(async (c) => {
+        try {
+          await c.disconnect();
+        } catch {
+          // Ignore
+        }
+      })
+    );
     throw err;
   }
 }

@@ -646,7 +646,8 @@ export default function App() {
                   telegramMessageId: directRes.telegramMessageId,
                   encrypted: false,
                 });
-              } catch {
+              } catch (directErr) {
+                console.warn('Direct browser WSS upload failed, falling back to server relay:', directErr);
                 // Fallback seamlessly to Render streaming relay if browser WSS is blocked
                 browserDirectDisabled = true;
                 await api.uploadChunk(

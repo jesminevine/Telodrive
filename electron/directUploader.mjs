@@ -1,38 +1,62 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { TelegramClient } from 'telegram';
-import { CustomFile } from 'telegram/client/uploads.js';
+import { Api, TelegramClient } from 'telegram';
+import { generateRandomBytes, readBigIntFromBuffer } from 'telegram/Helpers.js';
 import { StringSession } from 'telegram/sessions/index.js';
 
-const clientPool = new Map();
+const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
+const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
+const NUM_CONNECTIONS = 4; // 4 independent native TCP MTProto sockets
+const IN_FLIGHT_PER_CONNECTION = 4; // 16 total 512 KB parts continuously in flight
 
-async function getPooledClient(apiId, apiHash, sessionString) {
-  const key = `${apiId}:${sessionString.slice(-20)}`;
-  const existing = clientPool.get(key);
-  if (existing && existing.connected) {
-    return existing;
-  }
-  if (existing) {
-    clientPool.delete(key);
-    try {
-      await existing.disconnect();
-    } catch {
-      // Ignore
+const poolCache = new Map();
+
+function generateRandomBigInt() {
+  return readBigIntFromBuffer(generateRandomBytes(8), true, true);
+}
+
+async function createTcpClient(apiId, apiHash, sessionString) {
+  const client = new TelegramClient(
+    new StringSession(sessionString),
+    Number(apiId),
+    String(apiHash),
+    {
+      connectionRetries: 4,
+      retryDelay: 400,
+      autoReconnect: false,
+      useWSS: false,
+      timeout: 45,
     }
-  }
-  const client = new TelegramClient(new StringSession(sessionString), Number(apiId), String(apiHash), {
-    connectionRetries: 4,
-    retryDelay: 500,
-    autoReconnect: false,
-    useWSS: false,
-    timeout: 45,
-  });
+  );
   client._loopStarted = true;
   await client.connect();
-  clientPool.set(key, client);
   return client;
+}
+
+async function getClientPool(apiId, apiHash, sessionString) {
+  const key = `${apiId}:${sessionString.slice(-20)}`;
+  let pool = poolCache.get(key);
+  if (pool && pool.length === NUM_CONNECTIONS && pool.every((c) => c.connected)) {
+    return pool;
+  }
+  if (pool) {
+    poolCache.delete(key);
+    await Promise.all(
+      pool.map(async (c) => {
+        try {
+          await c.disconnect();
+        } catch {
+          // Ignore
+        }
+      })
+    );
+  }
+  // Connect all 4 native TCP sockets in parallel
+  pool = await Promise.all(
+    Array.from({ length: NUM_CONNECTIONS }, () => createTcpClient(apiId, apiHash, sessionString))
+  );
+  poolCache.set(key, pool);
+  return pool;
 }
 
 function hashFileRange(filePath, start, length) {
@@ -48,9 +72,24 @@ function hashFileRange(filePath, start, length) {
   });
 }
 
+function readSlice(fd, offset, length) {
+  return new Promise((resolve, reject) => {
+    const buf = Buffer.allocUnsafe(length);
+    fs.read(fd, buf, 0, length, offset, (err, bytesRead) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve(bytesRead === length ? buf : buf.subarray(0, bytesRead));
+    });
+  });
+}
+
 /**
- * Uploads a byte range of a local file straight from the user's PC to Telegram over native TCP
- * (16 parallel workers, 1-hop — no Render relay bottleneck).
+ * High-speed multi-connection sliding-window MTProto uploader.
+ * - Opens 4 independent native TCP sockets to Telegram
+ * - Keeps 16 x 512 KB parts continuously in flight (no stop-and-wait batch barrier)
+ * - Reads byte ranges directly from disk (no temp file copies)
  */
 export async function directUploadChunk(opts, onProgress) {
   const {
@@ -77,51 +116,92 @@ export async function directUploadChunk(opts, onProgress) {
     throw new Error('Empty chunk size for direct upload.');
   }
 
-  // Create a temp chunk slice file only when splitting a multi-chunk file
-  let uploadFilePath = filePath;
-  let tempPath = null;
-  if (totalChunks > 1 || actualStart !== 0 || actualSize !== stat.size) {
-    tempPath = path.join(os.tmpdir(), `telodrive-part-${chunkIndex}-${Date.now()}.tmp`);
-    await new Promise((resolve, reject) => {
-      const rs = fs.createReadStream(filePath, {
-        start: actualStart,
-        end: actualStart + actualSize - 1,
-      });
-      const ws = fs.createWriteStream(tempPath);
-      rs.on('error', reject);
-      ws.on('error', reject);
-      ws.on('finish', resolve);
-      rs.pipe(ws);
-    });
-    uploadFilePath = tempPath;
-  }
-
   const key = `${apiId}:${sessionString.slice(-20)}`;
-  let client;
-  try {
-    const sha256 = await hashFileRange(uploadFilePath, 0, actualSize);
-    client = await getPooledClient(apiId, apiHash, sessionString);
-    const partName =
-      totalChunks === 1
-        ? fileName
-        : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
-    const peer = `-100${String(channelId).replace(/^-100/, '')}`;
-    const caption =
-      totalChunks === 1
-        ? fileName
-        : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
+  const isLarge = actualSize > LARGE_FILE_THRESHOLD;
+  const partCount = Math.ceil(actualSize / PART_SIZE);
+  const fileId = generateRandomBigInt();
+  const partName =
+    totalChunks === 1
+      ? fileName
+      : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
+  const peer = `-100${String(channelId).replace(/^-100/, '')}`;
+  const caption =
+    totalChunks === 1
+      ? fileName
+      : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
 
-    const customFile = new CustomFile(partName, actualSize, uploadFilePath);
-    const sent = await client.sendFile(peer, {
-      file: customFile,
+  const sha256Promise = hashFileRange(filePath, actualStart, actualSize);
+  const clients = await getClientPool(apiId, apiHash, sessionString);
+  const fd = fs.openSync(filePath, 'r');
+
+  let nextPart = 0;
+  let bytesUploaded = 0;
+  let lastProgressEmit = 0;
+
+  try {
+    const runWorker = async (workerIdx) => {
+      const client = clients[workerIdx % clients.length];
+      while (true) {
+        const partIdx = nextPart;
+        if (partIdx >= partCount) return;
+        nextPart += 1;
+
+        const offset = actualStart + partIdx * PART_SIZE;
+        const length = Math.min(PART_SIZE, actualSize - partIdx * PART_SIZE);
+        const bytes = await readSlice(fd, offset, length);
+
+        let lastErr = null;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          try {
+            await client.invoke(
+              isLarge
+                ? new Api.upload.SaveBigFilePart({
+                    fileId,
+                    filePart: partIdx,
+                    fileTotalParts: partCount,
+                    bytes,
+                  })
+                : new Api.upload.SaveFilePart({
+                    fileId,
+                    filePart: partIdx,
+                    bytes,
+                  })
+            );
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const waitSec = err && typeof err.seconds === 'number' ? err.seconds : 0;
+            if (waitSec > 0) {
+              await new Promise((r) => setTimeout(r, waitSec * 1000));
+            } else {
+              await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+            }
+          }
+        }
+        if (lastErr) throw lastErr;
+
+        bytesUploaded += length;
+        const now = Date.now();
+        if (typeof onProgress === 'function' && (now - lastProgressEmit > 120 || bytesUploaded >= actualSize)) {
+          lastProgressEmit = now;
+          onProgress(bytesUploaded);
+        }
+      }
+    };
+
+    const totalWorkers = Math.min(NUM_CONNECTIONS * IN_FLIGHT_PER_CONNECTION, partCount);
+    await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
+
+    const sha256 = await sha256Promise;
+    const inputFile = isLarge
+      ? new Api.InputFileBig({ id: fileId, parts: partCount, name: partName })
+      : new Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: '' });
+
+    const sent = await clients[0].sendFile(peer, {
+      file: inputFile,
       forceDocument: totalChunks > 1,
       caption,
-      workers: 16,
-      progressCallback: (fraction) => {
-        if (typeof onProgress === 'function' && Number.isFinite(fraction)) {
-          onProgress(Math.round(actualSize * Math.min(1, Math.max(0, fraction))));
-        }
-      },
     });
 
     return {
@@ -131,18 +211,23 @@ export async function directUploadChunk(opts, onProgress) {
       sha256,
     };
   } catch (err) {
-    if (client) {
-      clientPool.delete(key);
-      try {
-        await client.disconnect();
-      } catch {
-        // Ignore
-      }
-    }
+    // Drop pool so next retry opens fresh TCP sockets
+    poolCache.delete(key);
+    await Promise.all(
+      clients.map(async (c) => {
+        try {
+          await c.disconnect();
+        } catch {
+          // Ignore
+        }
+      })
+    );
     throw err;
   } finally {
-    if (tempPath) {
-      fs.unlink(tempPath, () => {});
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Ignore
     }
   }
 }
