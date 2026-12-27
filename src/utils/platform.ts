@@ -4,7 +4,7 @@ const DEVICE_ACCOUNTS_KEY = 'telocrate-device-account-ids';
 const SERVER_URL_KEY = 'telocrate-server-url';
 export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend.onrender.com';
 export const APP_VERSION = '1.0.1';
-export const APP_VERSION_CODE = 14;
+export const APP_VERSION_CODE = 15;
 
 export function isNativeApp(): boolean {
   if (typeof window === 'undefined') return false;

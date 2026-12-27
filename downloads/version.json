@@ -1,5 +1,6 @@
 {
   "versionName": "1.0.1",
-  "versionCode": 14,
-  "releaseNotes": "TeloDrive v1.0.1 — Live cloud server (Render + Vercel), 128 MB default chunk size, Google Drive photo viewer, and restricted share-link support."
+  "versionCode": 15,
+  "sizeBytes": 9916228,
+  "releaseNotes": "TeloDrive v1.0.1 — Faster parallel uploads, 128 MB default chunk size, channel identity manifest JSON, Google Drive photo viewer, and restricted share links."
 }

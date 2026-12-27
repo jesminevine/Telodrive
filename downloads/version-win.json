@@ -1,5 +1,6 @@
 {
   "version": "1.0.1",
-  "versionCode": 14,
-  "releaseNotes": "TeloDrive v1.0.1 — Live cloud server (Render + Vercel), 128 MB default chunk size, WinFsp/rclone drive mount, auto-start, and in-app updates."
+  "versionCode": 15,
+  "sizeBytes": 127203479,
+  "releaseNotes": "TeloDrive v1.0.1 — Faster parallel uploads, 128 MB default chunk size, channel identity manifest JSON, persistent PC login across updates, WinFsp/rclone drive mount, and in-app updates."
 }

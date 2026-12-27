@@ -2647,9 +2647,10 @@ async function startServer(): Promise<void> {
       versionCode?: number;
       releaseNotes?: string;
       apkUrl?: string;
+      sizeBytes?: number;
     }>(ANDROID_VERSION_PATH, {
       versionName: '1.0.1',
-      versionCode: 14,
+      versionCode: 15,
       releaseNotes: 'Latest TeloDrive Android build.',
     });
     const exists = fs.existsSync(ANDROID_APK_PATH);
@@ -2657,10 +2658,10 @@ async function startServer(): Promise<void> {
     const remoteUrl = versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`;
     res.json({
       latestVersion: versionInfo.versionName || '1.0.1',
-      latestVersionCode: Number(versionInfo.versionCode) || 14,
+      latestVersionCode: Number(versionInfo.versionCode) || 15,
       releaseNotes: versionInfo.releaseNotes || 'Latest TeloDrive Android build.',
       apkAvailable: true,
-      sizeBytes: stat ? stat.size : 0,
+      sizeBytes: stat ? stat.size : Number(versionInfo.sizeBytes || 0),
       updatedAt: stat ? stat.mtime.toISOString() : null,
       downloadUrl: exists ? '/api/downloads/android/TeloDrive.apk' : remoteUrl,
     });
@@ -2707,9 +2708,10 @@ async function startServer(): Promise<void> {
       versionCode?: number;
       releaseNotes?: string;
       exeUrl?: string;
+      sizeBytes?: number;
     }>(WINDOWS_VERSION_PATH, {
       version: '1.0.1',
-      versionCode: 14,
+      versionCode: 15,
       releaseNotes: 'Latest TeloDrive Windows release.',
     });
     const exists = fs.existsSync(WINDOWS_EXE_PATH);
@@ -2717,10 +2719,10 @@ async function startServer(): Promise<void> {
     const remoteUrl = meta.exeUrl || `${GITHUB_RELEASE_BASE}/TeloDrive-Setup.exe`;
     res.json({
       latestVersion: meta.version || '1.0.1',
-      latestVersionCode: Number(meta.versionCode || 14),
+      latestVersionCode: Number(meta.versionCode || 15),
       releaseNotes: meta.releaseNotes || '',
       exeAvailable: true,
-      sizeBytes: stat ? stat.size : 0,
+      sizeBytes: stat ? stat.size : Number(meta.sizeBytes || 0),
       updatedAt: stat ? stat.mtime.toISOString() : null,
       downloadUrl: exists ? '/api/downloads/windows/TeloDrive-Setup.exe' : remoteUrl,
     });
