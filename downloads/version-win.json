@@ -1,5 +1,5 @@
 {
-  "version": "1.1.11",
-  "versionCode": 13,
-  "releaseNotes": "Direct login, Google Drive photo viewer, restricted share links, fixed login persistence, and in-app Windows updates."
+  "version": "1.1.12",
+  "versionCode": 14,
+  "releaseNotes": "Connected to live cloud server (Render + Vercel), WinFsp/rclone drive mount, auto-start, and in-app updates."
 }

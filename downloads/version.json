@@ -1,5 +1,5 @@
 {
-  "versionName": "1.1.11",
-  "versionCode": 13,
-  "releaseNotes": "Changed Android app launcher icon background to black."
+  "versionName": "1.1.12",
+  "versionCode": 14,
+  "releaseNotes": "Connected to live cloud server (Render + Vercel), Google Drive photo viewer, and restricted share-link support."
 }
