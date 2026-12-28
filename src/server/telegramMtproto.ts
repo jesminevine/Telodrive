@@ -917,3 +917,123 @@ export async function uploadChunkViaMtproto(
     throw err;
   }
 }
+
+export interface RecoveredChunk {
+  messageId: number;
+  fileName: string;
+  size: number;
+  chunkIndex: number;
+  totalChunks: number;
+  encrypted: boolean;
+}
+
+export interface RecoveredFile {
+  name: string;
+  size: number;
+  mimeType: string;
+  chunks: Array<{ index: number; messageId: number; size: number; encrypted: boolean }>;
+}
+
+/**
+ * Scans the linked Telegram channel for upload chunk messages and reconstructs
+ * the drive file index. Used to recover metadata when the server index is lost
+ * (e.g. Render free tier ephemeral disk reset), since the file chunks are still
+ * safely stored in the Telegram channel.
+ */
+export async function recoverFilesFromChannel(
+  cfg: StoredMtprotoConfig,
+  channelId: string
+): Promise<RecoveredFile[]> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
+    throw new Error('Telegram account is not linked.');
+  }
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  try {
+    await client.connect();
+    const peer = `-100${channelId.replace(/^-100/, '')}`;
+    const recovered = new Map<string, RecoveredFile>();
+
+    const messages = await client.getMessages(peer, { limit: 1000 });
+    for (const msg of messages) {
+      const media = msg?.media;
+      if (!media || !(media instanceof Api.MessageMediaDocument)) continue;
+      const doc = media.document;
+      if (!doc || !(doc instanceof Api.Document)) continue;
+      const fileNameAttr = doc.attributes?.find(
+        (a): a is Api.DocumentAttributeFilename => a instanceof Api.DocumentAttributeFilename
+      );
+      const docName = fileNameAttr?.fileName || '';
+      if (!docName || docName === DRIVE_MANIFEST_FILENAME) continue;
+
+      // Encrypted chunks are named  name.partNNNN.enc  or  name.enc (single chunk)
+      const encMatch = docName.match(/^(.*)\.part(\d+)\.enc$/);
+      const plainMatch = docName.match(/^(.*)\.part(\d+)$/);
+      const singleEncMatch = docName.match(/^(.*)\.enc$/);
+
+      let baseName: string;
+      let chunkIndex = 0;
+      let isChunked = false;
+      let encrypted = false;
+
+      if (encMatch) {
+        baseName = encMatch[1];
+        chunkIndex = Number(encMatch[2]);
+        isChunked = true;
+        encrypted = true;
+      } else if (plainMatch) {
+        baseName = plainMatch[1];
+        chunkIndex = Number(plainMatch[2]);
+        isChunked = true;
+      } else if (singleEncMatch) {
+        baseName = singleEncMatch[1];
+        chunkIndex = 0;
+        encrypted = true;
+      } else {
+        // A whole file stored as a single document (not multi-chunk)
+        baseName = docName;
+        chunkIndex = 0;
+      }
+
+      const docSize = typeof doc.size === 'number' ? doc.size : 0;
+      let fileEntry = recovered.get(baseName);
+      if (!fileEntry) {
+        fileEntry = {
+          name: baseName,
+          size: 0,
+          mimeType: 'application/octet-stream',
+          chunks: [],
+        };
+        recovered.set(baseName, fileEntry);
+      }
+      fileEntry.chunks.push({
+        index: chunkIndex,
+        messageId: msg.id,
+        size: docSize,
+        encrypted,
+      });
+      fileEntry.size += docSize;
+
+      // has a .partNNNN suffix => multi-chunk file
+      if (isChunked) {
+        // no-op, just documenting that it is chunked
+      }
+    }
+
+    // Order chunks by index; drop entries whose chunk indexes are not contiguous from 0
+    const results: RecoveredFile[] = [];
+    for (const entry of recovered.values()) {
+      entry.chunks.sort((a, b) => a.index - b.index);
+      const contiguous = entry.chunks.every((c, i) => c.index === i);
+      if (!contiguous || entry.chunks.length === 0) continue;
+      results.push(entry);
+    }
+    return results;
+  } catch (err) {
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Connection to Telegram timed out while scanning the channel.');
+    }
+    throw err;
+  } finally {
+    await destroyClientSafely(client);
+  }
+}

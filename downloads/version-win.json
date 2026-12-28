@@ -1,6 +1,6 @@
 {
-  "version": "1.0.3",
-  "versionCode": 17,
+  "version": "1.0.4",
+  "versionCode": 18,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.3 - Fixed upload failures (Missing chunk / Upload session not found). Server upload metadata race condition fixed; direct browser uploads use safe concurrency (3 workers x 12 internal parts)."
+  "releaseNotes": "TeloDrive v1.0.4 - Chunks upload sequentially (in order) to Telegram. Drive index now auto-recovers from Telegram channel after re-login/server restart so files no longer disappear from the drive."
 }

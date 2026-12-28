@@ -299,6 +299,15 @@ export const api = {
       '/api/items'
     ),
 
+  recoverItems: () =>
+    apiFetch<{
+      ok: boolean;
+      added: number;
+      total: number;
+      items: DriveItem[];
+      stats: AuthStatus['stats'];
+    }>('/api/items/recover', { method: 'POST' }),
+
   createFolder: (name: string, parentId: string | null) =>
     apiFetch<{ item: DriveItem; stats: AuthStatus['stats'] }>('/api/folders', {
       method: 'POST',

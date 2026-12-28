@@ -23,6 +23,7 @@ import { isValidAccountUsername, normalizeAccountUsername } from './src/utils/au
 import {
   inspectExistingChannelsWithSession,
   pollQrAuthFlow,
+  recoverFilesFromChannel,
   resolveChannelWithSession,
   startPhoneAuthFlow,
   startQrAuthFlow,
@@ -1886,6 +1887,68 @@ async function startServer(): Promise<void> {
       stats: computeStats(items),
       telegram: getPublicTelegramConfig(),
     });
+  });
+
+  // Rebuilds the drive index from the linked Telegram channel. Files uploaded
+  // before a server restart/redeploy stay in Telegram but can vanish from the
+  // drive list when the local metadata file is lost (ephemeral disk).
+  app.post('/api/items/recover', requireAuth, async (_req, res) => {
+    const tg = getRawTelegramConfig();
+    const mt = tg.mtproto;
+    if (!mt?.sessionString || !mt?.activeChannel?.id) {
+      res.status(400).json({ error: 'No linked Telegram channel to recover from.' });
+      return;
+    }
+    try {
+      const recovered = await recoverFilesFromChannel(mt, mt.activeChannel.id);
+      const items = loadItems();
+      const existingNames = new Set(
+        items.filter((i) => i.type !== 'folder').map((i) => i.name)
+      );
+      let added = 0;
+      const now = new Date().toISOString();
+      for (const file of recovered) {
+        if (existingNames.has(file.name)) continue;
+        const chunks: FileChunk[] = file.chunks.map((c, i) => ({
+          index: i,
+          startByte: file.chunks.slice(0, i).reduce((sum, x) => sum + x.size, 0),
+          endByte:
+            file.chunks.slice(0, i + 1).reduce((sum, x) => sum + x.size, 0) - 1,
+          size: c.size,
+          backend: 'telegram_mtproto' as const,
+          telegramMessageId: c.messageId,
+          encrypted: c.encrypted,
+        }));
+        items.push({
+          id: `fil-${crypto.randomUUID().slice(0, 8)}`,
+          name: file.name,
+          type: classifyFileType(file.mimeType, file.name),
+          mimeType: file.mimeType,
+          size: file.size,
+          parentId: null,
+          starred: false,
+          trashed: false,
+          shared: false,
+          createdAt: now,
+          modifiedAt: now,
+          storageBackend: 'telegram_mtproto',
+          chunkSize: chunks[0]?.size || tg.chunkSizeBytes || DEFAULT_CHUNK_BYTES,
+          chunks,
+        });
+        existingNames.add(file.name);
+        added += 1;
+      }
+      if (added > 0) saveItems(items);
+      res.json({
+        ok: true,
+        added,
+        total: recovered.length,
+        items,
+        stats: computeStats(items),
+      });
+    } catch (err) {
+      res.status(502).json({ error: (err as Error).message });
+    }
   });
 
   app.post('/api/folders', requireAuth, (req, res) => {

@@ -162,7 +162,21 @@ export default function App() {
   const loadDrive = useCallback(async () => {
     setLoadingItems(true);
     try {
-      const data = await api.listItems();
+      let data = await api.listItems();
+      // If the drive index is empty but Telegram is linked, files may still be
+      // in the channel (e.g. after a server restart wiped ephemeral metadata).
+      // Rebuild the drive list from Telegram automatically.
+      if (data.items.length === 0 && data.telegram.connected) {
+        try {
+          const recovered = await api.recoverItems();
+          if (recovered.added > 0) {
+            data = { items: recovered.items, stats: recovered.stats, telegram: data.telegram };
+            notify(`Restored ${recovered.added} file(s) from Telegram.`);
+          }
+        } catch {
+          // Recovery is best-effort; ignore and show the empty drive
+        }
+      }
       setItems(data.items);
       setAuthStatus((prev) =>
         prev
@@ -591,7 +605,7 @@ export default function App() {
         const CHUNK_CONCURRENCY = useDirectDesktop
           ? 1
           : useDirectBrowser
-          ? 3 // directBrowserUploadChunk already parallelizes 12 parts internally
+          ? 1 // sequential chunks (ordered in Telegram); 12 parallel parts inside each chunk still give full speed
           : 4; // server relay default
         let nextChunkIndex = 0;
         let browserDirectDisabled = false;
