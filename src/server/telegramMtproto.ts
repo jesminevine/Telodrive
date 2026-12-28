@@ -1005,15 +1005,23 @@ export async function recoverFilesFromChannel(
         };
         recovered.set(baseName, fileEntry);
       }
-      fileEntry.chunks.push({
+      // Re-uploaded files leave multiple chunk sets with the same index in the
+      // channel. Keep only the newest message per chunk index so recovery of
+      // retried uploads still produces a contiguous chunk list.
+      const existingIdx = fileEntry.chunks.findIndex((c) => c.index === chunkIndex);
+      const candidate = {
         index: chunkIndex,
         messageId: msg.id,
         size: docSize,
         encrypted,
-      });
-      fileEntry.size += docSize;
-
-      // has a .partNNNN suffix => multi-chunk file
+      };
+      if (existingIdx >= 0) {
+        if (fileEntry.chunks[existingIdx].messageId < msg.id) {
+          fileEntry.chunks[existingIdx] = candidate;
+        }
+      } else {
+        fileEntry.chunks.push(candidate);
+      }
       if (isChunked) {
         // no-op, just documenting that it is chunked
       }
@@ -1025,6 +1033,7 @@ export async function recoverFilesFromChannel(
       entry.chunks.sort((a, b) => a.index - b.index);
       const contiguous = entry.chunks.every((c, i) => c.index === i);
       if (!contiguous || entry.chunks.length === 0) continue;
+      entry.size = entry.chunks.reduce((sum, c) => sum + c.size, 0);
       results.push(entry);
     }
     return results;
@@ -1035,5 +1044,40 @@ export async function recoverFilesFromChannel(
     throw err;
   } finally {
     await destroyClientSafely(client);
+  }
+}
+
+/**
+ * Downloads a single previously uploaded chunk document from the linked Telegram
+ * channel by its message id. Used to stream/download chunks that were uploaded
+ * directly from the client (or recovered after a server restart) and therefore
+ * have no local file on the server.
+ */
+export async function downloadChunkViaMtproto(
+  cfg: StoredMtprotoConfig,
+  channelId: string,
+  messageId: number
+): Promise<Buffer> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
+    throw new Error('Telegram account is not linked.');
+  }
+  const client = await getPooledUploadClient(cfg);
+  try {
+    const peer = `-100${channelId.replace(/^-100/, '')}`;
+    const messages = await client.getMessages(peer, { ids: [messageId] });
+    const msg = messages && messages[0];
+    if (!msg) {
+      throw new Error(`Telegram message ${messageId} not found in channel.`);
+    }
+    const downloaded = await client.downloadMedia(msg, {});
+    if (!downloaded) {
+      throw new Error(`Could not download chunk from Telegram message ${messageId}.`);
+    }
+    return Buffer.isBuffer(downloaded) ? downloaded : Buffer.from(downloaded as Uint8Array);
+  } catch (err) {
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Download from Telegram timed out. Please retry.');
+    }
+    throw err;
   }
 }

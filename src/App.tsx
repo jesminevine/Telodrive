@@ -173,8 +173,9 @@ export default function App() {
             data = { items: recovered.items, stats: recovered.stats, telegram: data.telegram };
             notify(`Restored ${recovered.added} file(s) from Telegram.`);
           }
-        } catch {
-          // Recovery is best-effort; ignore and show the empty drive
+        } catch (recoverErr) {
+          // Recovery is best-effort; log and show the empty drive
+          console.warn('Drive recovery from Telegram failed:', recoverErr);
         }
       }
       setItems(data.items);

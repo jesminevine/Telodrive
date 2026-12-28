@@ -1,6 +1,6 @@
 {
-  "version": "1.0.5",
-  "versionCode": 19,
+  "version": "1.0.6",
+  "versionCode": 20,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.5 - Faster direct uploads: 6 WSS connections x 6 in-flight parts = 36 parallel 512KB parts per chunk while chunks still upload in order."
+  "releaseNotes": "TeloDrive v1.0.6 - Fixed drive recovery from Telegram when duplicate chunk sets exist (retried uploads). Recovered/direct-uploaded chunks can now be streamed and downloaded (download from Telegram channel with local caching)."
 }

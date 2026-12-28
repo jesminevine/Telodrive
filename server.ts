@@ -21,6 +21,7 @@ import {
 } from './src/utils/channelNaming.ts';
 import { isValidAccountUsername, normalizeAccountUsername } from './src/utils/authLogic.ts';
 import {
+  downloadChunkViaMtproto,
   inspectExistingChannelsWithSession,
   pollQrAuthFlow,
   recoverFilesFromChannel,
@@ -715,6 +716,28 @@ async function readChunkBytes(chunk: FileChunk): Promise<Buffer> {
     const filePath = safeChunkPath(chunk.localFile);
     if (fs.existsSync(filePath)) {
       const raw = await fs.promises.readFile(filePath);
+      return chunk.encrypted ? decryptChunkBuffer(raw) : raw;
+    }
+  }
+  // Chunks uploaded directly to Telegram (or recovered after a server restart)
+  // have no local file — download from the linked Telegram channel and cache it.
+  if (chunk.telegramMessageId) {
+    const tg = getRawTelegramConfig();
+    const mt = tg.mtproto;
+    if (mt?.sessionString && mt?.activeChannel?.id) {
+      const cacheName = `tg_${chunk.telegramMessageId}.chunk`;
+      const cachePath = safeChunkPath(cacheName);
+      if (fs.existsSync(cachePath)) {
+        const cached = await fs.promises.readFile(cachePath);
+        return chunk.encrypted ? decryptChunkBuffer(cached) : cached;
+      }
+      const raw = await downloadChunkViaMtproto(mt, mt.activeChannel.id, chunk.telegramMessageId);
+      try {
+        ensureDirs();
+        fs.writeFileSync(cachePath, raw);
+      } catch {
+        // Cache write is best-effort
+      }
       return chunk.encrypted ? decryptChunkBuffer(raw) : raw;
     }
   }
