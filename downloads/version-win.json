@@ -1,6 +1,6 @@
 {
-  "version": "1.0.4",
-  "versionCode": 18,
+  "version": "1.0.5",
+  "versionCode": 19,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.4 - Chunks upload sequentially (in order) to Telegram. Drive index now auto-recovers from Telegram channel after re-login/server restart so files no longer disappear from the drive."
+  "releaseNotes": "TeloDrive v1.0.5 - Faster direct uploads: 6 WSS connections x 6 in-flight parts = 36 parallel 512KB parts per chunk while chunks still upload in order."
 }
