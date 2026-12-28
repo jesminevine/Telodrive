@@ -1,149 +1,13 @@
-// Buffer polyfill MUST be installed on globalThis BEFORE GramJS ('telegram')
-// is evaluated. GramJS references the global Buffer during module init, which
-// throws "Buffer is not defined" in the browser if polyfilled too late.
-// Static `import ... from 'telegram'` would run before this module body, so
-// GramJS is loaded lazily via loadTelegram() AFTER the polyfill below.
-import { Buffer } from 'buffer';
-import type { TelegramClient as TelegramClientType } from 'telegram';
+// Loads the prebuilt GramJS browser uploader (public/gramjs-uploader.js, built
+// by `npm run build:gramjs` via scripts/build-gramjs-uploader.mjs) and calls it.
+// Why prebuilt with esbuild instead of normal Vite bundling: GramJS is CommonJS
+// with circular dependencies; Vite/Rollup's ESM conversion breaks them
+// ("Class extends value undefined is not a constructor or null"), while
+// esbuild preserves Node-like lazy module evaluation and works correctly.
+//
+// (The uploader core lives in ./gramjsUploaderCore.ts and is bundled by esbuild.)
 
-const g = globalThis as unknown as { Buffer?: typeof Buffer };
-if (typeof globalThis !== 'undefined' && !g.Buffer) {
-  g.Buffer = Buffer;
-}
-
-const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
-const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
-const NUM_CONNECTIONS = 8; // 8 independent WSS MTProto sockets
-const IN_FLIGHT_PER_CONNECTION = 16; // 128 total 512 KB parts continuously in flight (64 MB)
-// Note: uploads are latency-bound per part on Telegram MTProto; 128 in-flight
-// parts recreates the fast throughput of the earlier multi-chunk mode while
-// still uploading chunks in order (chunk 1, 2, 3 ... sequentially).
-
-const poolCache = new Map<string, TelegramClientType[]>();
-
-type TelegramLib = {
-  Api: typeof import('telegram').Api;
-  TelegramClient: typeof import('telegram').TelegramClient;
-  StringSession: typeof import('telegram/sessions').StringSession;
-  generateRandomBytes: typeof import('telegram/Helpers').generateRandomBytes;
-  readBigIntFromBuffer: typeof import('telegram/Helpers').readBigIntFromBuffer;
-};
-
-let telegramLibPromise: Promise<TelegramLib> | null = null;
-
-async function loadTelegram(): Promise<TelegramLib> {
-  if (!telegramLibPromise) {
-    telegramLibPromise = Promise.all([
-      import('telegram'),
-      import('telegram/Helpers'),
-      import('telegram/sessions'),
-    ]).then(([tg, helpers, sessions]) => ({
-      Api: tg.Api,
-      TelegramClient: tg.TelegramClient,
-      StringSession: sessions.StringSession,
-      generateRandomBytes: helpers.generateRandomBytes,
-      readBigIntFromBuffer: helpers.readBigIntFromBuffer,
-    }));
-  }
-  return telegramLibPromise;
-}
-
-function generateRandomBigInt(lib: TelegramLib) {
-  return lib.readBigIntFromBuffer(lib.generateRandomBytes(8), true, true);
-}
-
-async function createWssClient(
-  lib: TelegramLib,
-  apiId: number,
-  apiHash: string,
-  sessionString: string
-): Promise<TelegramClientType> {
-  const client = new lib.TelegramClient(
-    new lib.StringSession(sessionString),
-    Number(apiId),
-    String(apiHash),
-    {
-      connectionRetries: 4,
-      retryDelay: 400,
-      autoReconnect: false,
-      useWSS: true,
-      timeout: 45,
-    }
-  );
-  (client as unknown as { _loopStarted?: boolean })._loopStarted = true;
-  await client.connect();
-  return client;
-}
-
-async function getClientPool(
-  lib: TelegramLib,
-  apiId: number,
-  apiHash: string,
-  sessionString: string
-): Promise<TelegramClientType[]> {
-  const key = `${apiId}:${sessionString.slice(-20)}`;
-  let pool = poolCache.get(key);
-  if (pool && pool.length === NUM_CONNECTIONS && pool.every((c) => c.connected)) {
-    return pool;
-  }
-  if (pool) {
-    poolCache.delete(key);
-    await Promise.all(
-      pool.map(async (c) => {
-        try {
-          await c.disconnect();
-        } catch {
-          // Ignore
-        }
-      })
-    );
-  }
-  // Connect sockets sequentially (with error tolerance) so a single slow or
-  // rejected socket does not fail the whole pool with a burst of connects.
-  const created: TelegramClientType[] = [];
-  for (let i = 0; i < NUM_CONNECTIONS; i += 1) {
-    try {
-      created.push(await createWssClient(lib, apiId, apiHash, sessionString));
-    } catch (err) {
-      if (created.length === 0) throw err;
-      break; // Use the connections that succeeded
-    }
-  }
-  pool = created;
-  poolCache.set(key, pool);
-  return pool;
-}
-
-async function computeSha256Prefix(bytes: Uint8Array): Promise<string> {
-  try {
-    if (typeof crypto !== 'undefined' && crypto.subtle) {
-      const digest = await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource);
-      return Array.from(new Uint8Array(digest))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('')
-        .slice(0, 16);
-    }
-  } catch {
-    // Fallback below if subtle crypto is unavailable (e.g. plain HTTP)
-  }
-  return '';
-}
-
-async function resolvePeer(client: TelegramClientType, channelId: string) {
-  const peer = `-100${String(channelId).replace(/^-100/, '')}`;
-  try {
-    return await client.getInputEntity(peer);
-  } catch {
-    try {
-      await client.getDialogs({ limit: 100 });
-    } catch {
-      // Ignore
-    }
-    return client.getInputEntity(peer);
-  }
-}
-
-export async function directBrowserUploadChunk(opts: {
+export type DirectBrowserUploadOptions = {
   apiId: number;
   apiHash: string;
   sessionString: string;
@@ -153,135 +17,60 @@ export async function directBrowserUploadChunk(opts: {
   totalChunks: number;
   blob: Blob;
   onProgress?: (bytesDone: number) => void;
-}): Promise<{ ok: true; telegramMessageId: number; size: number; sha256: string }> {
-  const {
-    apiId,
-    apiHash,
-    sessionString,
-    channelId,
-    fileName,
-    chunkIndex,
-    totalChunks,
-    blob,
-    onProgress,
-  } = opts;
+};
 
-  const key = `${apiId}:${sessionString.slice(-20)}`;
-  const arrayBuf = await blob.arrayBuffer();
-  const dataBuf = Buffer.from(arrayBuf);
-  const actualSize = dataBuf.length;
-  const sha256Promise = computeSha256Prefix(new Uint8Array(arrayBuf));
+export type DirectBrowserUploadResult = {
+  ok: true;
+  telegramMessageId: number;
+  size: number;
+  sha256: string;
+};
 
-  const lib = await loadTelegram();
+type UploaderApi = {
+  directBrowserUploadChunk?: (
+    opts: DirectBrowserUploadOptions
+  ) => Promise<DirectBrowserUploadResult>;
+};
 
-  const isLarge = actualSize > LARGE_FILE_THRESHOLD;
-  const partCount = Math.ceil(actualSize / PART_SIZE);
-  const fileId = generateRandomBigInt(lib);
-  const partName =
-    totalChunks === 1
-      ? fileName
-      : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
-  const caption =
-    totalChunks === 1
-      ? fileName
-      : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
+let scriptPromise: Promise<UploaderApi> | null = null;
 
-  const clients = await getClientPool(lib, apiId, apiHash, sessionString);
-  const resolvedPeer = await resolvePeer(clients[0], channelId);
-  let nextPart = 0;
-  let bytesUploaded = 0;
-  let lastProgressEmit = 0;
-
-  try {
-    const runWorker = async (workerIdx: number) => {
-      const client = clients[workerIdx % clients.length];
-      while (true) {
-        const partIdx = nextPart;
-        if (partIdx >= partCount) return;
-        nextPart += 1;
-
-        const start = partIdx * PART_SIZE;
-        const end = Math.min(actualSize, start + PART_SIZE);
-        const bytes = dataBuf.subarray(start, end);
-
-        let lastErr: unknown = null;
-        for (let attempt = 0; attempt < 4; attempt += 1) {
-          try {
-            await client.invoke(
-              isLarge
-                ? new lib.Api.upload.SaveBigFilePart({
-                    fileId,
-                    filePart: partIdx,
-                    fileTotalParts: partCount,
-                    bytes,
-                  })
-                : new lib.Api.upload.SaveFilePart({
-                    fileId,
-                    filePart: partIdx,
-                    bytes,
-                  })
-            );
-            lastErr = null;
-            break;
-          } catch (err) {
-            lastErr = err;
-            const waitSec =
-              err && typeof (err as { seconds?: number }).seconds === 'number'
-                ? (err as { seconds: number }).seconds
-                : 0;
-            if (waitSec > 0) {
-              await new Promise((r) => setTimeout(r, waitSec * 1000));
-            } else {
-              await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
-            }
-          }
-        }
-        if (lastErr) throw lastErr;
-
-        bytesUploaded += end - start;
-        const now = Date.now();
-        if (
-          typeof onProgress === 'function' &&
-          (now - lastProgressEmit > 120 || bytesUploaded >= actualSize)
-        ) {
-          lastProgressEmit = now;
-          onProgress(bytesUploaded);
-        }
-      }
-    };
-
-    const totalWorkers = Math.min(clients.length * IN_FLIGHT_PER_CONNECTION, partCount);
-    await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
-
-    const sha256 = await sha256Promise;
-    const inputFile = isLarge
-      ? new lib.Api.InputFileBig({ id: fileId, parts: partCount, name: partName })
-      : new lib.Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: '' });
-
-    const sent = await clients[0].sendFile(resolvedPeer, {
-      file: inputFile,
-      forceDocument: totalChunks > 1,
-      caption,
-    });
-
-    return {
-      ok: true,
-      telegramMessageId: sent.id,
-      size: actualSize,
-      sha256,
-    };
-  } catch (err) {
-    poolCache.delete(key);
-    await Promise.all(
-      clients.map(async (c) => {
-        try {
-          await c.disconnect();
-        } catch {
-          // Ignore
-        }
-      })
-    );
-    throw err;
-  }
+function getGlobalUploader(): UploaderApi | undefined {
+  const w = window as unknown as { TeloGramUploader?: UploaderApi };
+  return w.TeloGramUploader;
 }
 
+function loadUploaderScript(): Promise<UploaderApi> {
+  const existing = getGlobalUploader();
+  if (existing?.directBrowserUploadChunk) {
+    return Promise.resolve(existing);
+  }
+  if (!scriptPromise) {
+    scriptPromise = new Promise<UploaderApi>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = '/gramjs-uploader.js';
+      script.async = true;
+      script.onload = () => {
+        const api = getGlobalUploader();
+        if (api?.directBrowserUploadChunk) {
+          resolve(api);
+        } else {
+          scriptPromise = null;
+          reject(new Error('GramJS uploader script loaded but API is missing'));
+        }
+      };
+      script.onerror = () => {
+        scriptPromise = null;
+        reject(new Error('Could not load /gramjs-uploader.js'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return scriptPromise;
+}
+
+export async function directBrowserUploadChunk(
+  opts: DirectBrowserUploadOptions
+): Promise<DirectBrowserUploadResult> {
+  const api = await loadUploaderScript();
+  return api.directBrowserUploadChunk!(opts);
+}
