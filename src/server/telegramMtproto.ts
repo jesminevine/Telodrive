@@ -1073,7 +1073,8 @@ export async function downloadChunkViaMtproto(
     if (!downloaded) {
       throw new Error(`Could not download chunk from Telegram message ${messageId}.`);
     }
-    return Buffer.isBuffer(downloaded) ? downloaded : Buffer.from(downloaded as Uint8Array);
+    if (typeof downloaded === 'string') return Buffer.from(downloaded);
+    return Buffer.isBuffer(downloaded) ? downloaded : Buffer.from(downloaded as unknown as Uint8Array);
   } catch (err) {
     if (isTelegramTimeoutError(err)) {
       throw new Error('Download from Telegram timed out. Please retry.');

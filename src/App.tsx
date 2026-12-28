@@ -144,6 +144,25 @@ export default function App() {
   const [draggingFiles, setDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  // Count of browser downloads started but not yet assumed finished (used to
+  // warn before closing the tab mid-download).
+  const [activeDownloads, setActiveDownloads] = useState(0);
+
+  // Warn before closing/reloading the tab while an upload or download is in progress.
+  useEffect(() => {
+    const hasActiveUploads = uploadTasks.some(
+      (t) => t.status === 'uploading' || t.status === 'queued'
+    );
+    if (!hasActiveUploads && activeDownloads === 0) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      // Required for Chrome/Edge to show the confirmation dialog
+      e.returnValue = '';
+      return '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [uploadTasks, activeDownloads]);
 
   // Toast notifications
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
@@ -453,6 +472,16 @@ export default function App() {
       document.body.appendChild(a);
       a.click();
       a.remove();
+      // The browser takes over the download; estimate the finish time from the
+      // file size so we can warn before closing the tab while it's in progress.
+      setActiveDownloads((n) => n + 1);
+      const estimatedMs = Math.min(
+        30 * 60 * 1000,
+        Math.max(3000, (item.size / (1024 * 1024)) * 400)
+      );
+      window.setTimeout(() => {
+        setActiveDownloads((n) => Math.max(0, n - 1));
+      }, estimatedMs);
       notify(`Downloading "${item.name}"...`);
     } catch (err) {
       notify((err as Error).message || 'Download failed.', 'error');
