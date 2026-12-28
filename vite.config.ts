@@ -37,6 +37,11 @@ export default defineConfig(() => {
       dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
+        // Browser polyfills for Node built-ins used by GramJS in the browser
+        util: path.resolve(__dirname, 'src/utils/utilPolyfill.ts'),
+        os: path.resolve(__dirname, 'src/utils/osPolyfill.ts'),
+        path: path.resolve(__dirname, 'src/utils/pathPolyfill.ts'),
+        fs: path.resolve(__dirname, 'src/utils/fsPolyfill.ts'),
       },
     },
     // GramJS (used by the direct browser uploader) expects a Node-like `global`.

@@ -1,6 +1,6 @@
 {
-  "version": "1.0.12",
-  "versionCode": 26,
+  "version": "1.0.13",
+  "versionCode": 27,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.12 - Fixed Buffer is not defined error in browser: GramJS now loads lazily after the Buffer polyfill, so direct Telegram uploads work in the browser."
+  "releaseNotes": "TeloDrive v1.0.13 - Browser polyfills for GramJS (util.inspect.custom, os, path, fs) so direct Telegram uploads work in the browser."
 }

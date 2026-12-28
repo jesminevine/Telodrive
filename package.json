@@ -3,7 +3,7 @@
   "description": "TeloDrive desktop cloud drive backed by Telegram storage",
   "author": "TeloDrive",
   "private": true,
-  "version": "1.0.12",
+  "version": "1.0.13",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
