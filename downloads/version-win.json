@@ -1,6 +1,6 @@
 {
-  "version": "1.0.7",
-  "versionCode": 21,
+  "version": "1.0.8",
+  "versionCode": 22,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.7 - Permanent delete from Trash now deletes the file chunks from Telegram too, so deleted files never come back."
+  "releaseNotes": "TeloDrive v1.0.8 - Added confirmation popup before closing the browser/tab while a file upload or download is in progress."
 }
