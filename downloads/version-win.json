@@ -1,6 +1,6 @@
 {
-  "version": "1.0.11",
-  "versionCode": 25,
+  "version": "1.0.12",
+  "versionCode": 26,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.11 - Fast ordered server relay: chunk data uploads in parallel, then chunks are committed to Telegram in order. Shown error detail if direct upload fails."
+  "releaseNotes": "TeloDrive v1.0.12 - Fixed Buffer is not defined error in browser: GramJS now loads lazily after the Buffer polyfill, so direct Telegram uploads work in the browser."
 }
