@@ -499,6 +499,92 @@ export const api = {
     return res.json();
   },
 
+  // Uploads only the chunk bytes (as 16 MB sub-parts) to the server WITHOUT
+  // committing. Call commitChunk() afterwards (in ascending order) to push the
+  // chunk to Telegram. This lets the browser upload chunk data in parallel
+  // while still sending chunks to Telegram in order (chunk 1, 2, 3 ...).
+  uploadChunkData: async (
+    uploadId: string,
+    index: number,
+    data: Blob,
+    signal?: AbortSignal,
+    onPartProgress?: (bytesDone: number) => void
+  ) => {
+    const SUB_PART_BYTES = 16 * 1024 * 1024; // 16 MB max per HTTP request
+    const CONCURRENCY = 4; // 4 sub-parts in parallel per chunk
+    const totalParts = Math.max(1, Math.ceil(data.size / SUB_PART_BYTES));
+    let chunkBytesDone = 0;
+
+    const uploadOnePart = async (p: number) => {
+      const start = p * SUB_PART_BYTES;
+      const end = Math.min(data.size, start + SUB_PART_BYTES);
+      const slice = data.slice(start, end);
+      let lastErr: Error | null = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
+          if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
+          const res = await fetch(
+            resolveApiUrl(
+              `/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/part/${p}?totalParts=${totalParts}&partSize=${SUB_PART_BYTES}`
+            ),
+            {
+              method: 'PUT',
+              headers,
+              body: slice,
+              signal,
+            }
+          );
+          if (!res.ok) {
+            const body = (await res.json().catch(() => ({}))) as { error?: string };
+            throw new Error(
+              body.error || `Chunk ${index + 1} part ${p + 1}/${totalParts} failed (${res.status})`
+            );
+          }
+          lastErr = null;
+          chunkBytesDone += slice.size;
+          onPartProgress?.(chunkBytesDone);
+          break;
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          lastErr = err as Error;
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          }
+        }
+      }
+      if (lastErr) throw lastErr;
+    };
+
+    let nextPart = 0;
+    const workers = Array.from({ length: Math.min(CONCURRENCY, totalParts) }, async () => {
+      while (nextPart < totalParts) {
+        const p = nextPart;
+        nextPart += 1;
+        await uploadOnePart(p);
+      }
+    });
+    await Promise.all(workers);
+  },
+
+  commitChunk: async (uploadId: string, index: number, signal?: AbortSignal) => {
+    const commitHeaders = new Headers({ 'Content-Type': 'application/json' });
+    if (sessionToken) commitHeaders.set('Authorization', `Bearer ${sessionToken}`);
+    const commitRes = await fetch(
+      resolveApiUrl(`/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/commit`),
+      {
+        method: 'POST',
+        headers: commitHeaders,
+        signal,
+      }
+    );
+    if (!commitRes.ok) {
+      const body = (await commitRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error || `Chunk ${index + 1} commit failed (${commitRes.status})`);
+    }
+    return commitRes.json();
+  },
+
   getDirectSession: () =>
     apiFetch<{
       enabled: boolean;

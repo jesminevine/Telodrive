@@ -631,67 +631,122 @@ export default function App() {
           : null;
 
       try {
-        // Concurrency settings:
-        // - Direct desktop: internal sendFile uses 16 workers, keep 1 to avoid overhead
-        // - Direct browser: each directBrowserUploadChunk already runs 3 WSS connections × 4 in-flight
-        //   parts (12 parallel parts internally). 3 chunk workers = ~36 parts in flight, keeping
-        //   speed high without hitting Telegram FLOOD_WAIT limits.
-        // - Server relay: api.uploadChunk with 16 MB sub-parts and 4 concurrent workers
-        const CHUNK_CONCURRENCY = useDirectDesktop
-          ? 1
-          : useDirectBrowser
-          ? 1 // sequential chunks (ordered in Telegram); 12 parallel parts inside each chunk still give full speed
-          : 4; // server relay default
-        let nextChunkIndex = 0;
-        let browserDirectDisabled = false;
-        let fallbackWarned = false;
-        const runWorker = async () => {
-          while (nextChunkIndex < init.totalChunks) {
+        // Relay pipeline: upload chunk data to the server in parallel (fast),
+        // then commit the chunks in ascending order so they are sent to
+        // Telegram in order (chunk 1, 2, 3 ...).
+        const runRelayPipeline = async (startChunk: number) => {
+          if (startChunk >= init.totalChunks) return;
+          const DATA_CONCURRENCY = 4;
+          let nextDataChunk = startChunk;
+          const dataWorkers = Array.from(
+            { length: Math.min(DATA_CONCURRENCY, init.totalChunks - startChunk) },
+            async () => {
+              while (nextDataChunk < init.totalChunks) {
+                if (controller.signal.aborted) {
+                  throw new DOMException('Cancelled', 'AbortError');
+                }
+                const c = nextDataChunk;
+                nextDataChunk += 1;
+                const cStart = c * init.chunkSize;
+                const cEnd = Math.min(file.size, cStart + init.chunkSize);
+                const cSlice = file.slice(cStart, cEnd);
+                await api.uploadChunkData(
+                  init.uploadId,
+                  c,
+                  cSlice,
+                  controller.signal,
+                  (bytesDone) => {
+                    bytesByChunk.set(c, Math.min(cSlice.size, bytesDone));
+                    emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+                  }
+                );
+                bytesByChunk.set(c, cSlice.size);
+                emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+              }
+            }
+          );
+          await Promise.all(dataWorkers);
+          // Commit chunks sequentially in order (this triggers server -> Telegram upload)
+          for (let c = startChunk; c < init.totalChunks; c += 1) {
             if (controller.signal.aborted) {
               throw new DOMException('Cancelled', 'AbortError');
             }
-            const i = nextChunkIndex;
-            nextChunkIndex += 1;
+            await api.commitChunk(init.uploadId, c, controller.signal);
+            completedChunks += 1;
+            emitProgress(
+              Math.min(init.totalChunks, completedChunks),
+              completedChunks < init.totalChunks
+            );
+          }
+        };
+
+        if (useDirectDesktop && directSession && desktopBridge?.directUploadChunk) {
+          // Direct desktop: upload directly to Telegram over native TCP, in order
+          for (let i = 0; i < init.totalChunks; i += 1) {
+            if (controller.signal.aborted) {
+              throw new DOMException('Cancelled', 'AbortError');
+            }
             const start = i * init.chunkSize;
             const end = Math.min(file.size, start + init.chunkSize);
             const blobSlice = file.slice(start, end);
-
             setUploadTasks((prev) =>
               prev.map((t) =>
-                t.id === taskId ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) } : t
+                t.id === taskId
+                  ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) }
+                  : t
               )
             );
+            const directRes = await desktopBridge.directUploadChunk({
+              taskId,
+              apiId: directSession.apiId!,
+              apiHash: directSession.apiHash!,
+              sessionString: directSession.sessionString!,
+              channelId: directSession.channelId!,
+              filePath: localFilePath,
+              fileName: file.name,
+              chunkIndex: i,
+              totalChunks: init.totalChunks,
+              startByte: start,
+              chunkSize: blobSlice.size,
+            });
+            await api.registerUploadedChunk(init.uploadId, i, {
+              size: directRes.size,
+              sha256: directRes.sha256,
+              telegramMessageId: directRes.telegramMessageId,
+              encrypted: false,
+            });
+            bytesByChunk.set(i, blobSlice.size);
+            completedChunks += 1;
+            emitProgress(
+              Math.min(init.totalChunks, completedChunks),
+              completedChunks < init.totalChunks
+            );
+          }
+        } else {
+          // Try direct browser WSS uploads first (fast), chunk by chunk in order.
+          // On the first failure switch to the server relay pipeline for the
+          // remaining chunks.
+          let relayStartChunk: number | null = useDirectBrowser && directSession ? null : 0;
+          let fallbackWarned = false;
 
-            if (useDirectDesktop && directSession && desktopBridge?.directUploadChunk) {
-              const directRes = await desktopBridge.directUploadChunk({
-                taskId,
-                apiId: directSession.apiId!,
-                apiHash: directSession.apiHash!,
-                sessionString: directSession.sessionString!,
-                channelId: directSession.channelId!,
-                filePath: localFilePath,
-                fileName: file.name,
-                chunkIndex: i,
-                totalChunks: init.totalChunks,
-                startByte: start,
-                chunkSize: blobSlice.size,
-              });
-              await api.registerUploadedChunk(init.uploadId, i, {
-                size: directRes.size,
-                sha256: directRes.sha256,
-                telegramMessageId: directRes.telegramMessageId,
-                encrypted: false,
-              });
-            } else if (useDirectBrowser && directSession && !browserDirectDisabled) {
-              let directRes: {
-                ok: true;
-                telegramMessageId: number;
-                size: number;
-                sha256: string;
-              } | null = null;
+          if (relayStartChunk === null && directSession) {
+            for (let i = 0; i < init.totalChunks; i += 1) {
+              if (controller.signal.aborted) {
+                throw new DOMException('Cancelled', 'AbortError');
+              }
+              const start = i * init.chunkSize;
+              const end = Math.min(file.size, start + init.chunkSize);
+              const blobSlice = file.slice(start, end);
+              setUploadTasks((prev) =>
+                prev.map((t) =>
+                  t.id === taskId
+                    ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) }
+                    : t
+                )
+              );
               try {
                 const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
-                directRes = await directBrowserUploadChunk({
+                const directRes = await directBrowserUploadChunk({
                   apiId: directSession.apiId!,
                   apiHash: directSession.apiHash!,
                   sessionString: directSession.sessionString!,
@@ -705,25 +760,6 @@ export default function App() {
                     emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
                   },
                 });
-              } catch (directErr) {
-                console.warn('Direct browser WSS upload failed, falling back to server relay:', directErr);
-                if (!fallbackWarned) {
-                  fallbackWarned = true;
-                  notify('Direct Telegram upload failed - using slower server relay instead.', 'error');
-                }
-                // Fallback seamlessly to Render streaming relay only if uploading to Telegram failed
-                await api.uploadChunk(
-                  init.uploadId,
-                  i,
-                  blobSlice,
-                  controller.signal,
-                  (chunkBytesDone) => {
-                    bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
-                    emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
-                  }
-                );
-              }
-              if (directRes) {
                 // Chunk is already stored in Telegram! Retry metadata registration separately so we never re-upload.
                 let regErr: unknown = null;
                 for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -742,31 +778,33 @@ export default function App() {
                   }
                 }
                 if (regErr) throw regErr;
-              }
-            } else {
-              await api.uploadChunk(
-                init.uploadId,
-                i,
-                blobSlice,
-                controller.signal,
-                (chunkBytesDone) => {
-                  bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
-                  emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+                bytesByChunk.set(i, blobSlice.size);
+                completedChunks += 1;
+                emitProgress(
+                  Math.min(init.totalChunks, completedChunks),
+                  completedChunks < init.totalChunks
+                );
+              } catch (directErr) {
+                console.warn('Direct browser WSS upload failed, switching to server relay:', directErr);
+                if (!fallbackWarned) {
+                  fallbackWarned = true;
+                  const directErrMsg =
+                    directErr instanceof Error ? directErr.message : String(directErr || 'unknown error');
+                  notify(
+                    `Direct Telegram upload failed (${directErrMsg.slice(0, 80)}) - using server relay instead.`,
+                    'error'
+                  );
                 }
-              );
+                relayStartChunk = i;
+                break;
+              }
             }
-
-            bytesByChunk.set(i, blobSlice.size);
-            completedChunks += 1;
-            emitProgress(Math.min(init.totalChunks, completedChunks), completedChunks < init.totalChunks);
           }
-        };
 
-        await Promise.all(
-          Array.from({ length: Math.min(CHUNK_CONCURRENCY, Math.max(1, init.totalChunks)) }, () =>
-            runWorker()
-          )
-        );
+          if (relayStartChunk !== null) {
+            await runRelayPipeline(relayStartChunk);
+          }
+        }
       } finally {
         unsubscribeDirect?.();
       }

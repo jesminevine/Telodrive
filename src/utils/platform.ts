@@ -4,8 +4,8 @@ const DEVICE_ACCOUNTS_KEY = 'telocrate-device-account-ids';
 const SERVER_URL_KEY = 'telocrate-server-url';
 const REMEMBER_LOGIN_KEY = 'telodrive-remember-login';
 export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend.onrender.com';
-export const APP_VERSION = '1.0.10';
-export const APP_VERSION_CODE = 24;
+export const APP_VERSION = '1.0.11';
+export const APP_VERSION_CODE = 25;
 
 export function isRememberLoginEnabled(): boolean {
   try {
