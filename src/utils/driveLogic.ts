@@ -11,6 +11,11 @@ export const BOT_API_SAFE_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB (safely below
 export const PREVIEW_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB for fast web uploads & seeking
 export const MTPROTO_CHUNK_BYTES = 1024 * 1024 * 1024; // 1 GB (safely below 2 GB / 4 GB MTProto limit)
 
+// Optimized for direct browser MTProto upload: 512 KB parts with 3 concurrent WSS connections
+export const BROWSER_DIRECT_PART_BYTES = 512 * 1024; // 512 KB (Telegram MTProto max part size)
+export const BROWSER_DIRECT_CONNECTIONS = 3; // 3 independent WSS MTProto sockets
+export const BROWSER_DIRECT_IN_FLIGHT = 4; // 12 total parts in flight
+
 export interface PlannedChunk {
   index: number;
   startByte: number;

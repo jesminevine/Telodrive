@@ -582,8 +582,15 @@ export default function App() {
           : null;
 
       try {
-        // Direct desktop TCP uses 16 parallel workers internally; browser WSS uses 8 workers.
-        const CHUNK_CONCURRENCY = useDirectDesktop || useDirectBrowser ? 1 : 2;
+        // Concurrency settings:
+        // - Direct desktop: internal sendFile uses 16 workers, keep 1 to avoid overhead
+        // - Direct browser: directBrowserUploadChunk uses 3 WSS connections × 4 in-flight = 12 parallel parts
+        // - Server relay: api.uploadChunk with 16 MB sub-parts and 4 concurrent workers
+        const CHUNK_CONCURRENCY = useDirectDesktop
+          ? 1
+          : useDirectBrowser
+          ? 12 // 3 connections × 4 in-flight parts from directBrowserUploadChunk
+          : 4; // server relay default
         let nextChunkIndex = 0;
         let browserDirectDisabled = false;
         const runWorker = async () => {

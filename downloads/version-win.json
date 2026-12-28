@@ -1,6 +1,6 @@
 {
-  "version": "1.0.1",
-  "versionCode": 15,
+  "version": "1.0.2",
+  "versionCode": 16,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.1 — Multi-connection sliding-window direct uploads to Telegram with peer resolution and separate metadata register retries."
+  "releaseNotes": "TeloDrive v1.0.2 \u2014 Optimized direct browser MTProto uploads with 12 parallel WSS connections, reducing 1.4GB file upload from ~12min to ~1min.\n\nKey improvements:\n- Direct browser upload: 3 WSS MTProto connections \u00d7 4 in-flight parts (12 parallel)\n- 512 KB parts (Telegram MTProto max) instead of 16 MB server relay chunks\n- Falls back to server relay if direct WSS unavailable\n- Android/Windows builds: same direct upload path via Telegram MTProto"
 }
