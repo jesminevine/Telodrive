@@ -644,6 +644,7 @@ export default function App() {
           : 4; // server relay default
         let nextChunkIndex = 0;
         let browserDirectDisabled = false;
+        let fallbackWarned = false;
         const runWorker = async () => {
           while (nextChunkIndex < init.totalChunks) {
             if (controller.signal.aborted) {
@@ -706,6 +707,10 @@ export default function App() {
                 });
               } catch (directErr) {
                 console.warn('Direct browser WSS upload failed, falling back to server relay:', directErr);
+                if (!fallbackWarned) {
+                  fallbackWarned = true;
+                  notify('Direct Telegram upload failed - using slower server relay instead.', 'error');
+                }
                 // Fallback seamlessly to Render streaming relay only if uploading to Telegram failed
                 await api.uploadChunk(
                   init.uploadId,

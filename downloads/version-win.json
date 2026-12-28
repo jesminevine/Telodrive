@@ -1,6 +1,6 @@
 {
-  "version": "1.0.9",
-  "versionCode": 23,
+  "version": "1.0.10",
+  "versionCode": 24,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.9 - Added Remember login option in Settings for web: stay signed in after closing the browser."
+  "releaseNotes": "TeloDrive v1.0.10 - Faster direct uploads: 8 WSS connections x 16 in-flight parts = 128 parallel 512KB parts per chunk (chunks still upload in order)."
 }
