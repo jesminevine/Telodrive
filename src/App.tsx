@@ -656,7 +656,6 @@ export default function App() {
               } catch (directErr) {
                 console.warn('Direct browser WSS upload failed, falling back to server relay:', directErr);
                 // Fallback seamlessly to Render streaming relay only if uploading to Telegram failed
-                browserDirectDisabled = true;
                 await api.uploadChunk(
                   init.uploadId,
                   i,
