@@ -1,6 +1,6 @@
 {
-  "version": "1.0.6",
-  "versionCode": 20,
+  "version": "1.0.7",
+  "versionCode": 21,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.6 - Fixed drive recovery from Telegram when duplicate chunk sets exist (retried uploads). Recovered/direct-uploaded chunks can now be streamed and downloaded (download from Telegram channel with local caching)."
+  "releaseNotes": "TeloDrive v1.0.7 - Permanent delete from Trash now deletes the file chunks from Telegram too, so deleted files never come back."
 }

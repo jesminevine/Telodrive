@@ -21,6 +21,7 @@ import {
 } from './src/utils/channelNaming.ts';
 import { isValidAccountUsername, normalizeAccountUsername } from './src/utils/authLogic.ts';
 import {
+  deleteMessagesViaMtproto,
   downloadChunkViaMtproto,
   inspectExistingChannelsWithSession,
   pollQrAuthFlow,
@@ -2122,7 +2123,7 @@ async function startServer(): Promise<void> {
     res.json({ item, stats: computeStats(items) });
   });
 
-  app.delete('/api/items/:id', requireAuth, (req, res) => {
+  app.delete('/api/items/:id', requireAuth, async (req, res) => {
     const items = loadItems();
     const target = items.find((i) => i.id === req.params.id);
     if (!target) {
@@ -2143,6 +2144,42 @@ async function startServer(): Promise<void> {
         }
       }
     }
+
+    // Collect Telegram message ids of the chunks being permanently deleted
+    const telegramMessageIds: number[] = [];
+    for (const item of items) {
+      if (!toDelete.has(item.id)) continue;
+      for (const chunk of item.chunks) {
+        if (chunk.telegramMessageId) telegramMessageIds.push(chunk.telegramMessageId);
+      }
+    }
+
+    // Delete chunk messages from the linked Telegram channel so the data is
+    // truly gone and the auto-recovery cannot resurrect the deleted files.
+    if (telegramMessageIds.length > 0) {
+      const tg = getRawTelegramConfig();
+      const mt = tg.mtproto;
+      if (mt?.sessionString && mt?.activeChannel?.id) {
+        try {
+          await deleteMessagesViaMtproto(mt, mt.activeChannel.id, telegramMessageIds);
+        } catch (err) {
+          res.status(502).json({
+            error: `Could not delete file chunks from Telegram: ${(err as Error).message}`,
+          });
+          return;
+        }
+      }
+      // Remove locally cached copies of Telegram chunks
+      for (const msgId of telegramMessageIds) {
+        try {
+          const cachePath = safeChunkPath(`tg_${msgId}.chunk`);
+          if (fs.existsSync(cachePath)) fs.unlinkSync(cachePath);
+        } catch {
+          // Ignore cache cleanup failures
+        }
+      }
+    }
+
     for (const item of items) {
       if (toDelete.has(item.id)) {
         deleteItemChunks(item);

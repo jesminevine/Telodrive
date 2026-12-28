@@ -1081,3 +1081,33 @@ export async function downloadChunkViaMtproto(
     throw err;
   }
 }
+
+/**
+ * Permanently deletes chunk messages from the linked Telegram channel.
+ * Used when a drive item is permanently deleted from the trash, so the file
+ * data itself is removed from Telegram and cannot be recovered/resurrected.
+ */
+export async function deleteMessagesViaMtproto(
+  cfg: StoredMtprotoConfig,
+  channelId: string,
+  messageIds: number[]
+): Promise<void> {
+  const ids = messageIds.filter((id) => Number.isInteger(id) && id > 0);
+  if (ids.length === 0) return;
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) {
+    throw new Error('Telegram account is not linked.');
+  }
+  const client = await getPooledUploadClient(cfg);
+  try {
+    const peer = `-100${channelId.replace(/^-100/, '')}`;
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
+      await client.deleteMessages(peer, batch, { revoke: true });
+    }
+  } catch (err) {
+    if (isTelegramTimeoutError(err)) {
+      throw new Error('Delete from Telegram timed out. Please retry.');
+    }
+    throw err;
+  }
+}

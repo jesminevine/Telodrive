@@ -409,6 +409,7 @@ export default function App() {
   };
 
   const handleDeletePermanently = async (item: DriveItem) => {
+    try {
     const res = await api.deleteItemPermanently(item.id);
     const removed = new Set(res.deletedIds);
     setItems((prev) => prev.filter((x) => !removed.has(x.id)));
@@ -418,6 +419,10 @@ export default function App() {
       await refreshOfflineEntries();
     }
     notify(`Deleted "${item.name}" permanently.`);
+    } catch (err) {
+      notify((err as Error).message || 'Could not delete item permanently.', 'error');
+    }
+
   };
 
   const handleBulkTrash = async () => {
