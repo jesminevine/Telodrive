@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, HardDrive, Lock, QrCode, RefreshCw, Send, Trash2, X } from 'lucide-react';
 import type { AuthStatus, TelegramPublicConfig } from '../types/drive';
-import { api, getSessionToken, setSessionToken } from '../services/api';
+import { api, getSessionToken, setSessionToken, updateRememberLoginPreference } from '../services/api';
 import { formatBytes } from '../utils/driveLogic';
 import {
   APP_VERSION,
@@ -10,6 +10,7 @@ import {
   isAppLockEnabled,
   isDesktopApp,
   isNativeApp,
+  isRememberLoginEnabled,
   isValidAppPin,
   resolveApiUrl,
   setAppLockEnabled,
@@ -95,6 +96,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const runningNative = isNativeApp();
   const runningDesktop = isDesktopApp();
   const supportsInAppUpdate = runningNative || runningDesktop;
+
+  // Web only: "Remember login on this browser" (keep session after browser close)
+  const [rememberLogin, setRememberLogin] = useState<boolean>(() => isRememberLoginEnabled());
+  const handleToggleRememberLogin = () => {
+    const next = !rememberLogin;
+    setRememberLogin(next);
+    updateRememberLoginPreference(next);
+    onNotify(
+      next
+        ? 'You will stay signed in on this browser even after closing it.'
+        : 'You will be signed out when closing the browser.'
+    );
+  };
 
   // Windows Desktop File Explorer mount & auto-start settings
   const [driveLetter, setDriveLetter] = useState('T');
@@ -688,6 +702,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'security' && (
             <div className="space-y-6">
+              {/* Web only: Remember login toggle */}
+              {!runningNative && !runningDesktop && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 min-w-0">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Remember login on this browser
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        Keep me signed in even after closing the browser or restarting this
+                        device.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={rememberLogin}
+                      onClick={handleToggleRememberLogin}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        rememberLogin ? 'bg-sky-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                          rememberLogin ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* App Lock Toggle (Mobile App only, 4-6 digit PIN, OFF by default) */}
               {runningNative && (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">

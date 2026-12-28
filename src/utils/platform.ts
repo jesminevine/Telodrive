@@ -2,9 +2,28 @@ const APP_LOCK_KEY = 'telocrate-mobile-app-lock';
 const APP_LOCK_PIN_KEY = 'telocrate-mobile-app-pin';
 const DEVICE_ACCOUNTS_KEY = 'telocrate-device-account-ids';
 const SERVER_URL_KEY = 'telocrate-server-url';
+const REMEMBER_LOGIN_KEY = 'telodrive-remember-login';
 export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend.onrender.com';
-export const APP_VERSION = '1.0.1';
-export const APP_VERSION_CODE = 15;
+export const APP_VERSION = '1.0.9';
+export const APP_VERSION_CODE = 23;
+
+export function isRememberLoginEnabled(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(REMEMBER_LOGIN_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setRememberLoginEnabled(enabled: boolean): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(REMEMBER_LOGIN_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function isNativeApp(): boolean {
   if (typeof window === 'undefined') return false;

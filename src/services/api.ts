@@ -6,7 +6,7 @@ import type {
   TelegramChannelInfo,
   TelegramPublicConfig,
 } from '../types/drive';
-import { addDeviceAccountId, getDeviceAccountIds, isDesktopApp, isNativeApp, resolveApiUrl } from '../utils/platform';
+import { addDeviceAccountId, getDeviceAccountIds, isDesktopApp, isNativeApp, isRememberLoginEnabled, resolveApiUrl, setRememberLoginEnabled } from '../utils/platform';
 
 const SESSION_STORAGE_KEY = 'teledrive-session-token';
 
@@ -55,7 +55,17 @@ function readStoredToken(): string | null {
       );
     }
 
-    // Web browser: keep the session across page refreshes only; clear when reopened or closed.
+    // Web browser: by default keep the session across page refreshes only and
+    // clear when reopened or closed. If the user enabled "Remember login" in
+    // Settings, persist the token in localStorage so they stay signed in
+    // across browser restarts.
+    if (isRememberLoginEnabled()) {
+      const persisted = window.localStorage.getItem(SESSION_STORAGE_KEY);
+      if (persisted) {
+        window.sessionStorage.setItem(SESSION_STORAGE_KEY, persisted);
+        return persisted;
+      }
+    }
     if (!isPageReload()) {
       // Clear any token restored by browsers (like Brave) when reopening after close
       window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
@@ -88,6 +98,10 @@ export function setSessionToken(token: string | null): void {
         if (isNativeApp() || isDesktopApp()) {
           window.localStorage.setItem(SESSION_STORAGE_KEY, token);
           window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+        } else if (isRememberLoginEnabled()) {
+          // Web with "Remember login" enabled: persist across browser restarts
+          window.localStorage.setItem(SESSION_STORAGE_KEY, token);
+          window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
         } else {
           window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
           window.localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -104,6 +118,30 @@ export function setSessionToken(token: string | null): void {
 
 export function getSessionToken(): string | null {
   return sessionToken;
+}
+
+/**
+ * Toggles the "Remember login on this browser" preference for the web app.
+ * When enabled, the current session token is moved to localStorage so the user
+ * stays signed in after closing/reopening the browser. When disabled, the
+ * persisted token is removed so closing the browser signs the user out.
+ */
+export function updateRememberLoginPreference(enabled: boolean): void {
+  setRememberLoginEnabled(enabled);
+  try {
+    if (typeof window === 'undefined') return;
+    if (isNativeApp() || isDesktopApp()) return; // already always persisted
+    if (enabled) {
+      if (sessionToken) {
+        window.localStorage.setItem(SESSION_STORAGE_KEY, sessionToken);
+        window.sessionStorage.setItem(SESSION_STORAGE_KEY, sessionToken);
+      }
+    } else {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {

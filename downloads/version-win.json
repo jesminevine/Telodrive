@@ -1,6 +1,6 @@
 {
-  "version": "1.0.8",
-  "versionCode": 22,
+  "version": "1.0.9",
+  "versionCode": 23,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.8 - Added confirmation popup before closing the browser/tab while a file upload or download is in progress."
+  "releaseNotes": "TeloDrive v1.0.9 - Added Remember login option in Settings for web: stay signed in after closing the browser."
 }
