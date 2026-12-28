@@ -584,12 +584,14 @@ export default function App() {
       try {
         // Concurrency settings:
         // - Direct desktop: internal sendFile uses 16 workers, keep 1 to avoid overhead
-        // - Direct browser: directBrowserUploadChunk uses 3 WSS connections × 4 in-flight = 12 parallel parts
+        // - Direct browser: each directBrowserUploadChunk already runs 3 WSS connections × 4 in-flight
+        //   parts (12 parallel parts internally). 3 chunk workers = ~36 parts in flight, keeping
+        //   speed high without hitting Telegram FLOOD_WAIT limits.
         // - Server relay: api.uploadChunk with 16 MB sub-parts and 4 concurrent workers
         const CHUNK_CONCURRENCY = useDirectDesktop
           ? 1
           : useDirectBrowser
-          ? 12 // 3 connections × 4 in-flight parts from directBrowserUploadChunk
+          ? 3 // directBrowserUploadChunk already parallelizes 12 parts internally
           : 4; // server relay default
         let nextChunkIndex = 0;
         let browserDirectDisabled = false;

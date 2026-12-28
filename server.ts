@@ -2181,8 +2181,17 @@ async function startServer(): Promise<void> {
         }
       }
 
-      upload.chunks[String(index)] = chunkMeta;
-      saveUploads(uploads);
+      // Re-load uploads fresh before saving: the snapshot loaded before the long
+      // Telegram upload await may be stale and would wipe out chunks/sessions
+      // saved by concurrent requests (read-modify-write race).
+      const freshUploads = loadUploads();
+      const freshUpload = freshUploads[upload.id];
+      if (!freshUpload) {
+        res.status(404).json({ error: 'Upload session not found.' });
+        return;
+      }
+      freshUpload.chunks[String(index)] = chunkMeta;
+      saveUploads(freshUploads);
       res.json({ ok: true, index, chunk: chunkMeta });
     }
   );
@@ -2308,8 +2317,17 @@ async function startServer(): Promise<void> {
       }
     }
 
-    upload.chunks[String(index)] = chunkMeta;
-    saveUploads(uploads);
+    // Re-load uploads fresh before saving: the snapshot loaded before the long
+    // Telegram upload await may be stale and would wipe out chunks/sessions
+    // saved by concurrent requests (read-modify-write race).
+    const freshUploads = loadUploads();
+    const freshUpload = freshUploads[upload.id];
+    if (!freshUpload) {
+      res.status(404).json({ error: 'Upload session not found.' });
+      return;
+    }
+    freshUpload.chunks[String(index)] = chunkMeta;
+    saveUploads(freshUploads);
     res.json({ ok: true, index, chunk: chunkMeta });
   });
 

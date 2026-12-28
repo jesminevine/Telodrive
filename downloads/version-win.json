@@ -1,6 +1,6 @@
 {
-  "version": "1.0.2",
-  "versionCode": 16,
+  "version": "1.0.3",
+  "versionCode": 17,
   "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.2 \u2014 Optimized direct browser MTProto uploads with 12 parallel WSS connections, reducing 1.4GB file upload from ~12min to ~1min.\n\nKey improvements:\n- Direct browser upload: 3 WSS MTProto connections \u00d7 4 in-flight parts (12 parallel)\n- 512 KB parts (Telegram MTProto max) instead of 16 MB server relay chunks\n- Falls back to server relay if direct WSS unavailable\n- Android/Windows builds: same direct upload path via Telegram MTProto"
+  "releaseNotes": "TeloDrive v1.0.3 - Fixed upload failures (Missing chunk / Upload session not found). Server upload metadata race condition fixed; direct browser uploads use safe concurrency (3 workers x 12 internal parts)."
 }
