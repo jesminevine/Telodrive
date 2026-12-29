@@ -14,8 +14,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const stub = path.resolve(root, 'src/utils/nodeStub.cjs');
 
 const alias = {
-  // Browser-safe polyfills for Node built-ins used by GramJS
-  crypto: path.resolve(root, 'node_modules/telegram/crypto/crypto.js'),
+  // Browser-safe polyfills for Node built-ins used by GramJS.
+  // NOTE: `crypto` must point at our shim (not node_modules/telegram/crypto/crypto.js
+  // directly) because GramJS's CryptoFile.js does `require("crypto")` and expects
+  // randomBytes/createHash to be present. Pointing at the raw GramJS crypto
+  // module leaves that require() wiring to the Node stub, which throws
+  // "Node built-in \"randomBytes\" is not available in the browser" and forces
+  // uploads onto the slower server relay.
+  crypto: path.resolve(root, 'src/utils/browserCryptoShim.ts'),
   util: path.resolve(root, 'src/utils/utilPolyfill.ts'),
   os: path.resolve(root, 'src/utils/osPolyfill.ts'),
   path: path.resolve(root, 'src/utils/pathPolyfill.ts'),
