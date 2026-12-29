@@ -1043,21 +1043,37 @@ export async function uploadChunkViaMtproto(
         parts: uploaded.parts,
         name: partName,
       });
-      const sent = await client.sendFile(peer, {
+      // Always send as a PLAIN document (never as video/audio/photo). If
+      // Telegram sees a video mime + DocumentAttributeVideo it runs server-side
+      // video processing on the SendMedia call, which can take minutes (this is
+      // what made single-chunk videos so slow). forceFile + a generic mime type
+      // + only a filename attribute guarantees it is stored as a plain file.
+      const media = new Api.InputMediaUploadedDocument({
         file: inputFile,
-        forceDocument: true,
-        caption,
-        workers: 1,
+        mimeType: 'application/octet-stream',
+        attributes: [new Api.DocumentAttributeFilename({ fileName: partName })],
+        forceFile: true,
       });
+      const entity = await client.getInputEntity(peer);
+      const request = new Api.messages.SendMedia({
+        peer: entity,
+        media,
+        message: caption,
+      });
+      const result = await client.invoke(request);
+      const sent = client._getResponseMessage(request, result, entity) as { id: number };
       return { messageId: sent.id };
     }
 
     const customFile = new CustomFile(partName, totalLength, '', data);
     const sent = await client.sendFile(peer, {
       file: customFile,
-      forceDocument: encrypted || totalChunks > 1,
+      forceDocument: true,
       caption,
       workers: 48,
+      // Override the declared file name so video/audio extensions never trigger
+      // Telegram's server-side media processing on single-chunk files.
+      attributes: [new Api.DocumentAttributeFilename({ fileName: partName })],
     });
     return { messageId: sent.id };
   } catch (err) {
