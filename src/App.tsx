@@ -631,6 +631,7 @@ export default function App() {
                   apiHash: string;
                   sessionString: string;
                   channelId: string;
+                  channelAccessHash?: string | null;
                   filePath: string;
                   fileName: string;
                   chunkIndex: number;
@@ -824,6 +825,7 @@ export default function App() {
               apiHash: directSession.apiHash!,
               sessionString: directSession.sessionString!,
               channelId: directSession.channelId!,
+              channelAccessHash: directSession.channelAccessHash || undefined,
               filePath: localFilePath,
               fileName: file.name,
               chunkIndex: i,
@@ -871,47 +873,82 @@ export default function App() {
                     : t
                 )
               );
+              let directRes: { ok: true; telegramMessageId: number; size: number; sha256: string } | null = null;
+              let directErr: unknown = null;
               try {
                 const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
-                const directRes = await directBrowserUploadChunk({
-                  apiId: directSession.apiId!,
-                  apiHash: directSession.apiHash!,
-                  sessionString: directSession.sessionString!,
-                  channelId: directSession.channelId!,
-                  channelAccessHash: directSession.channelAccessHash || undefined,
-                  fileName: file.name,
-                  chunkIndex: i,
-                  totalChunks: init.totalChunks,
-                  blob: blobSlice,
-                  onProgress: (chunkBytesDone) => {
-                    bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
-                    emitProgressThrottled(Math.min(init.totalChunks, completedChunks + 1), true);
-                  },
-                });
-                await api.registerUploadedChunk(init.uploadId, i, {
-                  size: directRes.size,
-                  sha256: directRes.sha256,
-                  telegramMessageId: directRes.telegramMessageId,
-                  encrypted: false,
-                });
-                bytesByChunk.set(i, blobSlice.size);
-                completedChunks += 1;
-                emitProgress(
-                  Math.min(init.totalChunks, completedChunks),
-                  completedChunks < init.totalChunks
-                );
-                relayStartChunk = i + 1;
-              } catch (directErr) {
-                console.warn('Direct browser upload failed, switching to server relay:', directErr);
+                // Retry a single failed chunk once before falling back to the slow server relay.
+                for (let attempt = 0; attempt < 2; attempt += 1) {
+                  if (controller.signal.aborted) {
+                    throw new DOMException('Cancelled', 'AbortError');
+                  }
+                  try {
+                    directRes = await directBrowserUploadChunk({
+                      apiId: directSession.apiId!,
+                      apiHash: directSession.apiHash!,
+                      sessionString: directSession.sessionString!,
+                      channelId: directSession.channelId!,
+                      channelAccessHash: directSession.channelAccessHash || undefined,
+                      fileName: file.name,
+                      chunkIndex: i,
+                      totalChunks: init.totalChunks,
+                      blob: blobSlice,
+                      onProgress: (chunkBytesDone) => {
+                        bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
+                        emitProgressThrottled(Math.min(init.totalChunks, completedChunks + 1), true);
+                      },
+                    });
+                    directErr = null;
+                    break;
+                  } catch (attemptErr) {
+                    directErr = attemptErr;
+                    if ((attemptErr as Error)?.name === 'AbortError') throw attemptErr;
+                    if (attempt === 0) {
+                      await new Promise((r) => setTimeout(r, 600));
+                    }
+                  }
+                }
+                if (directErr || !directRes) throw directErr || new Error('Direct upload returned empty response');
+              } catch (err) {
+                if ((err as Error)?.name === 'AbortError') throw err;
+                console.warn('Direct browser upload failed, switching to server relay:', err);
                 if (!fallbackWarned) {
                   fallbackWarned = true;
                   const msg =
-                    directErr instanceof Error ? directErr.message : String(directErr || 'unknown error');
-                  notify(`Direct upload failed (${msg.slice(0, 80)}) - using server relay.`, 'error');
+                    err instanceof Error ? err.message : String(err || 'unknown error');
+                  notify(`Direct upload failed (${msg.slice(0, 140)}) - using server relay.`, 'error');
                 }
                 relayStartChunk = i;
                 break;
               }
+
+              // Register the already-uploaded Telegram chunk separately with retries
+              // so a transient metadata POST hiccup never re-uploads the whole chunk via Relay.
+              let regErr: unknown = null;
+              for (let regAttempt = 0; regAttempt < 3; regAttempt += 1) {
+                try {
+                  await api.registerUploadedChunk(init.uploadId, i, {
+                    size: directRes.size,
+                    sha256: directRes.sha256,
+                    telegramMessageId: directRes.telegramMessageId,
+                    encrypted: false,
+                  });
+                  regErr = null;
+                  break;
+                } catch (err) {
+                  regErr = err;
+                  await new Promise((r) => setTimeout(r, 500 * (regAttempt + 1)));
+                }
+              }
+              if (regErr) throw regErr;
+
+              bytesByChunk.set(i, blobSlice.size);
+              completedChunks += 1;
+              emitProgress(
+                Math.min(init.totalChunks, completedChunks),
+                completedChunks < init.totalChunks
+              );
+              relayStartChunk = i + 1;
             }
           }
 

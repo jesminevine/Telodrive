@@ -1,13 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import { Api, TelegramClient } from 'telegram';
-import { generateRandomBytes, readBigIntFromBuffer } from 'telegram/Helpers.js';
+import { generateRandomBytes, readBigIntFromBuffer, returnBigInt } from 'telegram/Helpers.js';
 import { StringSession } from 'telegram/sessions/index.js';
 
 const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
 const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
 const NUM_CONNECTIONS = 4; // 4 independent native TCP MTProto sockets
-const IN_FLIGHT_PER_CONNECTION = 4; // 16 total 512 KB parts continuously in flight
+const IN_FLIGHT_PER_CONNECTION = 6; // 24 total 512 KB parts continuously in flight (12 MB)
 
 const poolCache = new Map();
 
@@ -85,13 +85,24 @@ function readSlice(fd, offset, length) {
   });
 }
 
-async function resolvePeer(client, channelId) {
+async function resolvePeer(client, channelId, accessHash) {
+  if (accessHash) {
+    try {
+      const cleanId = String(channelId).replace(/^-100/, '');
+      return new Api.InputPeerChannel({
+        channelId: returnBigInt(cleanId),
+        accessHash: returnBigInt(accessHash),
+      });
+    } catch {
+      // Fall through to network lookup
+    }
+  }
   const peer = `-100${String(channelId).replace(/^-100/, '')}`;
   try {
     return await client.getInputEntity(peer);
   } catch {
     try {
-      await client.getDialogs({ limit: 100 });
+      await client.getDialogs({ limit: 50 });
     } catch {
       // Ignore
     }
@@ -111,6 +122,7 @@ export async function directUploadChunk(opts, onProgress) {
     apiHash,
     sessionString,
     channelId,
+    channelAccessHash,
     filePath,
     fileName,
     chunkIndex,
@@ -145,7 +157,7 @@ export async function directUploadChunk(opts, onProgress) {
 
   const sha256Promise = hashFileRange(filePath, actualStart, actualSize);
   const clients = await getClientPool(apiId, apiHash, sessionString);
-  const resolvedPeer = await resolvePeer(clients[0], channelId);
+  const resolvedPeer = await resolvePeer(clients[0], channelId, channelAccessHash);
   const fd = fs.openSync(filePath, 'r');
 
   let nextPart = 0;
@@ -212,11 +224,21 @@ export async function directUploadChunk(opts, onProgress) {
       ? new Api.InputFileBig({ id: fileId, parts: partCount, name: partName })
       : new Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: '' });
 
-    const sent = await clients[0].sendFile(resolvedPeer, {
+    // Always send as a plain document so Telegram skips slow server-side video
+    // processing inside SendMedia.
+    const media = new Api.InputMediaUploadedDocument({
       file: inputFile,
-      forceDocument: totalChunks > 1,
-      caption,
+      mimeType: 'application/octet-stream',
+      attributes: [new Api.DocumentAttributeFilename({ fileName: partName })],
+      forceFile: true,
     });
+    const request = new Api.messages.SendMedia({
+      peer: resolvedPeer,
+      media,
+      message: caption,
+    });
+    const result = await clients[0].invoke(request);
+    const sent = clients[0]._getResponseMessage(request, result, resolvedPeer);
 
     return {
       ok: true,

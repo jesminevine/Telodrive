@@ -3,7 +3,10 @@
 // which in the browser is just the native WebSocket. The real package drags in
 // Node-only server code (net/http/crypto/...), so we replace it with this.
 export function w3cwebsocket(url: string, protocols?: string | string[]): WebSocket {
-  return protocols ? new WebSocket(url, protocols) : new WebSocket(url);
+  const ws = protocols ? new WebSocket(url, protocols) : new WebSocket(url);
+  // Request binary frames as ArrayBuffer directly to avoid Blob -> Response -> ArrayBuffer copies.
+  ws.binaryType = 'arraybuffer';
+  return ws;
 }
 
 export default { w3cwebsocket };

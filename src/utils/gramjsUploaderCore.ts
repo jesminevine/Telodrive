@@ -14,16 +14,209 @@ if (typeof globalThis !== 'undefined' && !g.Buffer) {
 const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
 const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
 const NUM_CONNECTIONS = 4; // 4 independent WSS MTProto sockets (stable in browsers)
-const IN_FLIGHT_PER_CONNECTION = 16; // 64 total 512 KB parts continuously in flight (32 MB)
-// Note: uploads are latency-bound per part on Telegram MTProto; 128 in-flight
-// parts recreates the fast throughput of the earlier multi-chunk mode while
-// still uploading chunks in order (chunk 1, 2, 3 ... sequentially).
+// Keep 6 x 512 KB parts in flight per socket (24 total = 12 MB).
+// Higher bursts (like 64 x 512 KB = 32 MB) saturate a single WebSocket send
+// queue and cause MTProto request timeouts that trigger slow server relay fallback.
+const IN_FLIGHT_PER_CONNECTION = 6;
 
 const poolCache = new Map<string, TelegramClientType[]>();
 
 // Cache the resolved InputPeer per channel so chunks 2..N don't repeat the
 // (relatively slow) getDialogs resolution over the browser WebSocket.
 const peerCache = new Map<string, unknown>();
+
+const closeError = new Error('WebSocket was closed');
+
+/**
+ * Drop-in replacement for GramJS's PromisedWebSockets that eliminates two
+ * major browser performance bugs in node_modules/telegram/extensions/PromisedWebSockets.js:
+ * 1. GramJS uses a single module-level Mutex shared across ALL WebSocket connections.
+ * 2. GramJS leaves binaryType as 'blob' and runs `await new Response(msg.data).arrayBuffer()`
+ *    for every incoming frame.
+ *
+ * Here, each socket instance is completely independent, requests 'arraybuffer'
+ * directly, and uses a zero-concat FIFO chunk queue.
+ */
+class FastPromisedWebSockets {
+  private client: WebSocket | undefined = undefined;
+  private chunks: Uint8Array[] = [];
+  private totalBytes = 0;
+  private closed = true;
+  private canRead: Promise<boolean> = Promise.resolve(false);
+  private resolveRead: ((ok: boolean) => void) | null = null;
+  private website = '';
+
+  private resetWaiter() {
+    this.canRead = new Promise<boolean>((resolve) => {
+      this.resolveRead = resolve;
+    });
+  }
+
+  private wake(ok: boolean) {
+    if (this.resolveRead) {
+      const fn = this.resolveRead;
+      this.resolveRead = null;
+      fn(ok);
+    }
+  }
+
+  private pushBytes(bytes: Uint8Array) {
+    if (bytes.byteLength === 0) return;
+    this.chunks.push(bytes);
+    this.totalBytes += bytes.byteLength;
+    this.wake(true);
+  }
+
+  private consume(maxBytes: number): Buffer {
+    const take = Math.min(maxBytes, this.totalBytes);
+    const out = Buffer.allocUnsafe(take);
+    let written = 0;
+    while (written < take && this.chunks.length > 0) {
+      const head = this.chunks[0];
+      const need = take - written;
+      if (head.byteLength <= need) {
+        out.set(head, written);
+        written += head.byteLength;
+        this.chunks.shift();
+      } else {
+        out.set(head.subarray(0, need), written);
+        this.chunks[0] = head.subarray(need);
+        written += need;
+      }
+    }
+    this.totalBytes -= take;
+    if (this.totalBytes === 0) {
+      this.resetWaiter();
+    }
+    return out;
+  }
+
+  async readExactly(number: number): Promise<Buffer> {
+    if (number === 0) return Buffer.alloc(0);
+    const out = Buffer.allocUnsafe(number);
+    let offset = 0;
+    while (offset < number) {
+      const part = await this.read(number - offset);
+      if (part.length === 0) {
+        throw closeError;
+      }
+      part.copy(out, offset);
+      offset += part.length;
+    }
+    return out;
+  }
+
+  async read(number: number): Promise<Buffer> {
+    if (this.closed && this.totalBytes === 0) {
+      throw closeError;
+    }
+    if (this.totalBytes === 0) {
+      const ok = await this.canRead;
+      if (!ok && this.totalBytes === 0) {
+        throw closeError;
+      }
+    }
+    return this.consume(number);
+  }
+
+  async readAll(): Promise<Buffer> {
+    if (this.closed && this.totalBytes === 0) {
+      throw closeError;
+    }
+    if (this.totalBytes === 0) {
+      const ok = await this.canRead;
+      if (!ok && this.totalBytes === 0) {
+        throw closeError;
+      }
+    }
+    return this.consume(this.totalBytes);
+  }
+
+  getWebSocketLink(ip: string, port: number, testServers = false): string {
+    if (port === 443) {
+      return `wss://${ip}:${port}/apiws${testServers ? '_test' : ''}`;
+    }
+    return `ws://${ip}:${port}/apiws${testServers ? '_test' : ''}`;
+  }
+
+  async connect(port: number, ip: string, testServers = false): Promise<this> {
+    this.chunks = [];
+    this.totalBytes = 0;
+    this.closed = false;
+    this.resetWaiter();
+    this.website = this.getWebSocketLink(ip, port, testServers);
+    const ws = new WebSocket(this.website, 'binary');
+    ws.binaryType = 'arraybuffer';
+    this.client = ws;
+
+    return new Promise<this>((resolve, reject) => {
+      let settled = false;
+      ws.onopen = () => {
+        settled = true;
+        this.attachReceiver(ws);
+        resolve(this);
+      };
+      ws.onerror = (error) => {
+        this.closed = true;
+        this.wake(false);
+        if (!settled) {
+          settled = true;
+          reject(error);
+        }
+      };
+      ws.onclose = () => {
+        this.closed = true;
+        this.wake(false);
+        if (!settled) {
+          settled = true;
+          reject(closeError);
+        }
+      };
+    });
+  }
+
+  private attachReceiver(ws: WebSocket) {
+    ws.onmessage = (message: MessageEvent) => {
+      const data = message.data;
+      if (data instanceof ArrayBuffer) {
+        this.pushBytes(new Uint8Array(data));
+      } else if (ArrayBuffer.isView(data)) {
+        this.pushBytes(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      } else if (data && typeof data.arrayBuffer === 'function') {
+        void data.arrayBuffer().then((buf: ArrayBuffer) => {
+          this.pushBytes(new Uint8Array(buf));
+        });
+      }
+    };
+  }
+
+  write(data: Uint8Array) {
+    if (this.closed) {
+      throw closeError;
+    }
+    if (this.client && this.client.readyState === WebSocket.OPEN) {
+      this.client.send(data as unknown as BufferSource);
+    } else {
+      throw closeError;
+    }
+  }
+
+  async close() {
+    this.closed = true;
+    this.wake(false);
+    if (this.client) {
+      try {
+        this.client.close();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  toString() {
+    return 'FastPromisedWebSockets';
+  }
+}
 
 type TelegramLib = {
   Api: typeof import('telegram').Api;
@@ -60,7 +253,10 @@ function generateRandomBigInt(lib: TelegramLib) {
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} (timed out after ${Math.round(ms / 1000)}s)`)), ms);
+    const timer = setTimeout(
+      () => reject(new Error(`${label} (timed out after ${Math.round(ms / 1000)}s)`)),
+      ms
+    );
     promise.then(
       (val) => {
         clearTimeout(timer);
@@ -85,15 +281,16 @@ async function createWssClient(
     Number(apiId),
     String(apiHash),
     {
-      connectionRetries: 1,
+      connectionRetries: 2,
       retryDelay: 300,
       autoReconnect: false,
       useWSS: true,
-      timeout: 15,
+      timeout: 30,
+      networkSocket: FastPromisedWebSockets as never,
     }
   );
   (client as unknown as { _loopStarted?: boolean })._loopStarted = true;
-  await withTimeout(client.connect(), 12000, 'Direct Telegram WSS connect');
+  await withTimeout(client.connect(), 15000, 'Direct Telegram WSS connect');
   return client;
 }
 
@@ -105,7 +302,7 @@ async function getClientPool(
 ): Promise<TelegramClientType[]> {
   const key = `${apiId}:${sessionString.slice(-20)}`;
   let pool = poolCache.get(key);
-  if (pool && pool.length === NUM_CONNECTIONS && pool.every((c) => c.connected)) {
+  if (pool && pool.length > 0 && pool.every((c) => c.connected)) {
     return pool;
   }
   if (pool) {
@@ -120,7 +317,7 @@ async function getClientPool(
       })
     );
   }
-  // Connect sockets in parallel with a short timeout so we never hang for minutes at 0 B.
+  // Connect sockets in parallel with a bounded timeout so we never hang at 0 B.
   const results = await Promise.allSettled(
     Array.from({ length: NUM_CONNECTIONS }, () =>
       createWssClient(lib, apiId, apiHash, sessionString)
@@ -178,12 +375,9 @@ async function resolvePeerOnce(client: TelegramClientType, channelId: string) {
     return await client.getInputEntity(peer);
   } catch {
     // Private channels need the access hash, which is only on the channel
-    // object (not in the bare id). Fetch a *small* dialog slice — limit 100
-    // downloads far too much over a browser WebSocket and can blow the
-    // 20s timeout. A few dialogs is enough to find the drive channel (it's
-    // usually near the top because we write into it constantly).
+    // object (not in the bare id). Fetch a small dialog slice first.
     try {
-      await client.getDialogs({ limit: 15 });
+      await client.getDialogs({ limit: 30 });
     } catch {
       // Ignore
     }
@@ -191,9 +385,6 @@ async function resolvePeerOnce(client: TelegramClientType, channelId: string) {
   }
 }
 
-// Resolve the channel across the pooled WSS clients. The first WSS socket after
-// connect can be slow (cold MTProto session / DNS / handshake), so try each
-// client in the pool before giving up instead of hard-failing on client[0].
 async function resolvePeer(
   lib: TelegramLib,
   clients: TelegramClientType[],
@@ -206,7 +397,7 @@ async function resolvePeer(
     | undefined;
   if (cached) return cached;
 
-  // Fast path: the server gave us the accessHash → no network round-trip.
+  // Fast path: the server gave us the accessHash -> no network round-trip.
   if (accessHash) {
     try {
       const peer = buildInputPeerChannel(lib, channelId, accessHash);
@@ -280,14 +471,14 @@ export async function directBrowserUploadChunk(opts: {
       : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
 
   const clients = await getClientPool(lib, apiId, apiHash, sessionString);
-  const resolvedPeer = await resolvePeer(lib, clients, channelId, channelAccessHash);
+  let resolvedPeer = await resolvePeer(lib, clients, channelId, channelAccessHash);
   let nextPart = 0;
   let bytesUploaded = 0;
   let lastProgressEmit = 0;
 
   try {
     const runWorker = async (workerIdx: number) => {
-      const client = clients[workerIdx % clients.length];
+      let clientIdx = workerIdx % clients.length;
       while (true) {
         const partIdx = nextPart;
         if (partIdx >= partCount) return;
@@ -299,25 +490,32 @@ export async function directBrowserUploadChunk(opts: {
 
         let lastErr: unknown = null;
         for (let attempt = 0; attempt < 4; attempt += 1) {
+          const client = clients[clientIdx % clients.length];
           try {
-            await client.invoke(
-              isLarge
-                ? new lib.Api.upload.SaveBigFilePart({
-                    fileId,
-                    filePart: partIdx,
-                    fileTotalParts: partCount,
-                    bytes,
-                  })
-                : new lib.Api.upload.SaveFilePart({
-                    fileId,
-                    filePart: partIdx,
-                    bytes,
-                  })
+            await withTimeout(
+              client.invoke(
+                isLarge
+                  ? new lib.Api.upload.SaveBigFilePart({
+                      fileId,
+                      filePart: partIdx,
+                      fileTotalParts: partCount,
+                      bytes,
+                    })
+                  : new lib.Api.upload.SaveFilePart({
+                      fileId,
+                      filePart: partIdx,
+                      bytes,
+                    })
+              ),
+              30000,
+              `SaveFilePart ${partIdx}`
             );
             lastErr = null;
             break;
           } catch (err) {
             lastErr = err;
+            // Rotate to another socket on retry in case one WSS connection stalled.
+            clientIdx += 1;
             const waitSec =
               err && typeof (err as { seconds?: number }).seconds === 'number'
                 ? (err as { seconds: number }).seconds
@@ -335,7 +533,7 @@ export async function directBrowserUploadChunk(opts: {
         const now = Date.now();
         if (
           typeof onProgress === 'function' &&
-          (now - lastProgressEmit > 120 || bytesUploaded >= actualSize)
+          (now - lastProgressEmit > 100 || bytesUploaded >= actualSize)
         ) {
           lastProgressEmit = now;
           onProgress(bytesUploaded);
@@ -360,15 +558,33 @@ export async function directBrowserUploadChunk(opts: {
       attributes: [new lib.Api.DocumentAttributeFilename({ fileName: partName })],
       forceFile: true,
     });
-    const request = new lib.Api.messages.SendMedia({
-      peer: resolvedPeer as never,
-      media,
-      message: caption,
-    });
-    const result = await clients[0].invoke(request);
-    const sent = clients[0]._getResponseMessage(request, result, resolvedPeer as never) as {
-      id: number;
-    };
+
+    let sent: { id: number } | null = null;
+    let sendErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const client = clients[attempt % clients.length];
+      try {
+        const request = new lib.Api.messages.SendMedia({
+          peer: resolvedPeer as never,
+          media,
+          message: caption,
+        });
+        const result = await withTimeout(client.invoke(request), 30000, 'SendMedia');
+        sent = client._getResponseMessage(request, result, resolvedPeer as never) as {
+          id: number;
+        };
+        sendErr = null;
+        break;
+      } catch (err) {
+        sendErr = err;
+        const errMsg = String((err as Error)?.message || err);
+        if (/CHANNEL_INVALID|PEER_ID_INVALID/i.test(errMsg)) {
+          peerCache.delete(channelId);
+          resolvedPeer = await resolvePeer(lib, clients, channelId, undefined);
+        }
+      }
+    }
+    if (sendErr || !sent) throw sendErr || new Error('SendMedia returned no message');
 
     return {
       ok: true,
@@ -390,4 +606,3 @@ export async function directBrowserUploadChunk(opts: {
     throw err;
   }
 }
-
