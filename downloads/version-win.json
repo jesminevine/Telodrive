@@ -1,6 +1,6 @@
 {
-  "version": "1.0.14",
-  "versionCode": 28,
-  "sizeBytes": 127658199,
-  "releaseNotes": "TeloDrive v1.0.14 - GramJS browser uploader now prebundled with esbuild (fixes Class extends undefined crash from Vite CJS circular deps); direct Telegram upload works in browser."
+  "version": "1.0.15",
+  "versionCode": 29,
+  "sizeBytes": 127664228,
+  "releaseNotes": "TeloDrive v1.0.15 — Migrated backend to Railway, direct Telegram upload, and faster WSS/TCP pipeline."
 }

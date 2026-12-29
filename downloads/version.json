@@ -1,6 +1,6 @@
 {
-  "versionName": "1.0.1",
-  "versionCode": 15,
-  "sizeBytes": 10309509,
-  "releaseNotes": "TeloDrive v1.0.1 — Multi-connection sliding-window direct uploads to Telegram with peer resolution and separate metadata register retries."
+  "versionName": "1.0.15",
+  "versionCode": 29,
+  "sizeBytes": 10200425,
+  "releaseNotes": "TeloDrive v1.0.15 — Migrated backend to Railway, direct Telegram upload, and faster WSS/TCP pipeline."
 }

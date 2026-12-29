@@ -10,7 +10,7 @@ const APP_NAME = 'TeloDrive';
 const DIST_DIR = path.join(__dirname, '..', 'dist');
 const ICON_PATH = path.join(__dirname, 'icon.png');
 const FIXED_LOOPBACK_PORT = 47831;
-const DEFAULT_SERVER_URL = 'https://telodrive-backend.onrender.com';
+const DEFAULT_SERVER_URL = 'https://telodrive-backend-production-57c7dd9f.up.railway.app';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 let mainWindow = null;
