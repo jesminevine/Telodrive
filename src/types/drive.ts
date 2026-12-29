@@ -150,6 +150,10 @@ export interface UploadTask {
   speedBytesPerSec: number;
   status: 'queued' | 'uploading' | 'completed' | 'error' | 'cancelled';
   transport?: 'direct' | 'relay';
+  /** Current phase of the relay pipeline */
+  phase?: 'uploading' | 'saving';
+  /** Estimated seconds remaining (null when unknown) */
+  etaSeconds?: number | null;
   error?: string;
   fileId?: string;
 }

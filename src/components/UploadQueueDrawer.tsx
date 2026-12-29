@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronUp, FileUp, X, AlertCircle } from 'lucide-react';
 import type { UploadTask } from '../types/drive';
-import { formatBytes } from '../utils/driveLogic';
+import { formatBytes, formatDuration } from '../utils/driveLogic';
 
 interface UploadQueueDrawerProps {
   tasks: UploadTask[];
@@ -97,7 +97,7 @@ export const UploadQueueDrawer: React.FC<UploadQueueDrawerProps> = ({
                     ? 'Cancelled'
                     : task.status === 'completed'
                       ? `${formatBytes(task.size)} · ${task.totalChunks} ${task.totalChunks === 1 ? 'chunk' : 'chunks'}${task.transport ? ` · ${task.transport === 'direct' ? 'Direct' : 'Relay'}` : ''}`
-                      : `Chunk ${Math.min(task.currentChunk, task.totalChunks)}/${task.totalChunks} · ${formatBytes(task.uploadedBytes)} / ${formatBytes(task.size)}${task.speedBytesPerSec > 0 ? ` · ${formatBytes(task.speedBytesPerSec)}/s` : ''}${task.transport ? ` · ${task.transport === 'direct' ? 'Direct' : 'Relay'}` : ''}`}
+                      : `${task.phase === 'saving' ? 'Saving to Telegram' : 'Uploading'} · Chunk ${Math.min(task.currentChunk, task.totalChunks)}/${task.totalChunks} · ${formatBytes(task.uploadedBytes)} / ${formatBytes(task.size)}${task.speedBytesPerSec > 0 ? ` · ${formatBytes(task.speedBytesPerSec)}/s` : ''}${typeof task.etaSeconds === 'number' && task.etaSeconds >= 0 ? ` · ETA ${formatDuration(task.etaSeconds)}` : ''}${task.transport ? ` · ${task.transport === 'direct' ? 'Direct' : 'Relay'}` : ''}`}
               </p>
             </li>
           ))}

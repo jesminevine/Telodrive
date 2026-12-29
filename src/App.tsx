@@ -527,6 +527,8 @@ export default function App() {
       uploadedBytes: 0,
       speedBytesPerSec: 0,
       status: 'uploading',
+      phase: 'uploading',
+      etaSeconds: null,
     };
     setUploadTasks((prev) => [initialTask, ...prev]);
 
@@ -548,14 +550,43 @@ export default function App() {
       const bytesByChunk = new Map<number, number>();
       let completedChunks = 0;
 
+      // Progress model for the relay pipeline:
+      //   phase 1 "uploading" = bytes sent to the server (fast)  -> first 35%
+      //   phase 2 "saving"    = chunks committed to Telegram     -> last 65%
+      // Previously the bar hit ~99% after the fast upload phase and then sat
+      // full while the slow Telegram commits ran in the background.
+      const UPLOAD_PHASE_PCT = 35;
+      let phase: 'uploading' | 'saving' = 'uploading';
+      let lastEmitAt = 0;
+
       const emitProgress = (currentChunk: number, capAt99 = true) => {
         let totalDone = 0;
         bytesByChunk.forEach((v) => {
           totalDone += v;
         });
-        const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
-        const rawPct = file.size > 0 ? Math.round((totalDone / file.size) * 100) : 100;
-        const progress = capAt99 ? Math.min(99, rawPct) : Math.min(100, rawPct);
+        const now = Date.now();
+        const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
+
+        const totalChunks = Math.max(1, init.totalChunks);
+        const uploadFraction = file.size > 0 ? Math.min(1, totalDone / file.size) : 1;
+        const saveFraction = completedChunks / totalChunks;
+        const rawPct =
+          phase === 'uploading'
+            ? uploadFraction * UPLOAD_PHASE_PCT
+            : UPLOAD_PHASE_PCT + saveFraction * (100 - UPLOAD_PHASE_PCT);
+        const progress = capAt99 ? Math.min(99, Math.round(rawPct)) : Math.min(100, Math.round(rawPct));
+
+        // Overall-throughput based ETA. While in the upload phase, the estimate
+        // is rough; once saving to Telegram it becomes much more reliable.
+        const doneBytes = Math.max(0, Math.min(file.size, totalDone));
+        let etaSeconds: number | null = null;
+        if (file.size > 0 && progress > 0 && progress < 100) {
+          const bytesPerSec = doneBytes / elapsedSec;
+          if (bytesPerSec > 0) {
+            etaSeconds = Math.round((file.size - doneBytes) / bytesPerSec);
+          }
+        }
+
         setUploadTasks((prev) =>
           prev.map((t) =>
             t.id === taskId
@@ -565,10 +596,20 @@ export default function App() {
                   uploadedBytes: totalDone,
                   progress,
                   speedBytesPerSec: totalDone / elapsedSec,
+                  phase,
+                  etaSeconds,
                 }
               : t
           )
         );
+      };
+
+      // Throttle high-frequency progress emits (sub-part callbacks fire a lot).
+      const emitProgressThrottled = (currentChunk: number, capAt99 = true) => {
+        const now = Date.now();
+        if (now - lastEmitAt < 120) return;
+        lastEmitAt = now;
+        emitProgress(currentChunk, capAt99);
       };
 
       // On Windows desktop app, upload directly from PC to Telegram over native TCP (1-hop, full speed)
@@ -697,7 +738,7 @@ export default function App() {
                   controller.signal,
                   (bytesDone) => {
                     bytesByChunk.set(c, Math.min(cSlice.size, bytesDone));
-                    emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+                    emitProgressThrottled(Math.min(init.totalChunks, completedChunks + 1), true);
                   }
                 );
                 bytesByChunk.set(c, cSlice.size);
@@ -722,6 +763,11 @@ export default function App() {
                 const c = nextCommitChunk;
                 nextCommitChunk += 1;
                 await waitForUploaded(c);
+                // Once the first chunk is being committed to Telegram, switch
+                // the progress model to the (slower) save phase.
+                if (phase === 'uploading') {
+                  phase = 'saving';
+                }
                 await api.commitChunk(init.uploadId, c, controller.signal);
                 completedChunks += 1;
                 emitProgress(
@@ -793,6 +839,13 @@ export default function App() {
           // with high concurrency, then commit chunks in order to Telegram.
           await runRelayPipeline(0);
         }
+        // All chunks are on Telegram now. Mark the bar as "finishing" while the
+        // final metadata write happens.
+        setUploadTasks((prev) =>
+          prev.map((t) =>
+            t.id === taskId ? { ...t, progress: 99, phase: 'saving', etaSeconds: 0 } : t
+          )
+        );
       } finally {
         unsubscribeDirect?.();
       }

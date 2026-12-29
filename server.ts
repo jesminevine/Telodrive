@@ -24,6 +24,7 @@ import {
   deleteMessagesViaMtproto,
   downloadChunkViaMtproto,
   getChannelAccessHashWithSession,
+  prewarmTelegramUpload,
   inspectExistingChannelsWithSession,
   pollQrAuthFlow,
   recoverFilesFromChannel,
@@ -2246,6 +2247,11 @@ async function startServer(): Promise<void> {
       totalChunks,
       storageBackend: uploads[uploadId].storageBackend,
     });
+    // Kick off the Telegram connection + channel resolve in the background so
+    // the first chunk commit starts immediately once data is on the server.
+    if (tg.mtproto?.sessionString && tg.mtproto?.activeChannel?.id) {
+      void prewarmTelegramUpload(tg.mtproto, tg.mtproto.activeChannel.id);
+    }
   });
 
   app.put(

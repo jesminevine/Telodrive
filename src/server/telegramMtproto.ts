@@ -895,6 +895,25 @@ async function getPooledUploadClient(cfg: StoredMtprotoConfig): Promise<Telegram
   return client;
 }
 
+// Pre-warm the pooled Telegram upload client + resolve the channel peer so the
+// first chunk commit starts uploading immediately instead of waiting for a
+// fresh TCP connect + auth-key handshake + entity resolve (previously the
+// "processing starts very late" delay after the browser finished uploading).
+export async function prewarmTelegramUpload(
+  cfg: StoredMtprotoConfig,
+  channelId: string
+): Promise<void> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) return;
+  try {
+    const client = await getPooledUploadClient(cfg);
+    const peer = `-100${String(channelId).replace(/^-100/, '')}`;
+    // Resolve + cache the entity so the first sendFile has nothing to look up.
+    await client.getInputEntity(peer);
+  } catch {
+    // Pre-warm is best-effort; real upload will retry connect on its own.
+  }
+}
+
 export async function uploadChunkViaMtproto(
   cfg: StoredMtprotoConfig,
   channelId: string,
