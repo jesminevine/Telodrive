@@ -216,7 +216,12 @@ export function getEnvApiBaseUrl(): string {
   try {
     const raw = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
       ?.VITE_API_BASE_URL;
-    return (raw || '').trim().replace(/\/+$/, '');
+    const clean = (raw || '').trim().replace(/\/+$/, '');
+    // Ignore the suspended Render backend if it is still set in Vercel env vars
+    if (/telodrive-backend\.onrender\.com/i.test(clean)) {
+      return '';
+    }
+    return clean;
   } catch {
     return '';
   }
@@ -248,20 +253,19 @@ export function resolveApiUrl(path: string): string {
     const base = getConfiguredServerUrl();
     return base ? `${base}${path}` : path;
   }
+  const configured = getConfiguredServerUrl();
+  if (configured) return `${configured}${path}`;
   const envBase = getEnvApiBaseUrl();
   if (envBase) return `${envBase}${path}`;
   if (isDesktopApp()) {
-    const base = getConfiguredServerUrl() || DEFAULT_LAN_SERVER_URL;
-    return base ? `${base}${path}` : path;
+    return `${DEFAULT_LAN_SERVER_URL}${path}`;
   }
   // Web browser: if the page is served by the API server itself (same origin,
   // e.g. `node server.ts` on :3000) keep relative URLs. If it is served from a
   // static host (Vercel/GitHub Pages) where /api would 404/return index.html,
-  // route to the configured server or the default backend.
+  // route to the default backend.
   try {
     if (typeof window !== 'undefined') {
-      const configured = getConfiguredServerUrl();
-      if (configured) return `${configured}${path}`;
       const host = window.location?.hostname || '';
       const isLocalHost = host === 'localhost' || host === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(host);
       if (!isLocalHost) {
