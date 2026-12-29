@@ -52,6 +52,22 @@ function generateRandomBigInt(lib: TelegramLib) {
   return lib.readBigIntFromBuffer(lib.generateRandomBytes(8), true, true);
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} (timed out after ${Math.round(ms / 1000)}s)`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function createWssClient(
   lib: TelegramLib,
   apiId: number,
@@ -63,15 +79,15 @@ async function createWssClient(
     Number(apiId),
     String(apiHash),
     {
-      connectionRetries: 4,
-      retryDelay: 400,
+      connectionRetries: 1,
+      retryDelay: 300,
       autoReconnect: false,
       useWSS: true,
-      timeout: 45,
+      timeout: 15,
     }
   );
   (client as unknown as { _loopStarted?: boolean })._loopStarted = true;
-  await client.connect();
+  await withTimeout(client.connect(), 12000, 'Direct Telegram WSS connect');
   return client;
 }
 
@@ -98,16 +114,23 @@ async function getClientPool(
       })
     );
   }
-  // Connect sockets sequentially (with error tolerance) so a single slow or
-  // rejected socket does not fail the whole pool with a burst of connects.
+  // Connect sockets in parallel with a short timeout so we never hang for minutes at 0 B.
+  const results = await Promise.allSettled(
+    Array.from({ length: NUM_CONNECTIONS }, () =>
+      createWssClient(lib, apiId, apiHash, sessionString)
+    )
+  );
   const created: TelegramClientType[] = [];
-  for (let i = 0; i < NUM_CONNECTIONS; i += 1) {
-    try {
-      created.push(await createWssClient(lib, apiId, apiHash, sessionString));
-    } catch (err) {
-      if (created.length === 0) throw err;
-      break; // Use the connections that succeeded
+  let firstErr: unknown = null;
+  for (const r of results) {
+    if (r.status === 'fulfilled') {
+      created.push(r.value);
+    } else if (!firstErr) {
+      firstErr = r.reason;
     }
+  }
+  if (created.length === 0) {
+    throw firstErr || new Error('Could not connect to Telegram over WSS');
   }
   pool = created;
   poolCache.set(key, pool);
@@ -187,7 +210,11 @@ export async function directBrowserUploadChunk(opts: {
       : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
 
   const clients = await getClientPool(lib, apiId, apiHash, sessionString);
-  const resolvedPeer = await resolvePeer(clients[0], channelId);
+  const resolvedPeer = await withTimeout(
+    resolvePeer(clients[0], channelId),
+    15000,
+    'Resolving Telegram channel'
+  );
   let nextPart = 0;
   let bytesUploaded = 0;
   let lastProgressEmit = 0;
