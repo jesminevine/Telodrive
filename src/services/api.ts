@@ -642,6 +642,14 @@ export const api = {
       { method: 'POST' }
     ),
 
+  // Cancels an in-progress upload and removes already-uploaded chunks
+  // (local chunk files + Telegram messages) on the server.
+  cancelUpload: (uploadId: string) =>
+    apiFetch<{ ok: boolean; deletedTelegramMessages: number; deletedLocalChunks: number }>(
+      `/api/files/upload/${encodeURIComponent(uploadId)}/cancel`,
+      { method: 'POST' }
+    ),
+
   getStreamToken: async (id: string) => {
     const res = await apiFetch<{ streamUrl: string; downloadUrl: string; expiresInSec: number }>(
       `/api/files/${encodeURIComponent(id)}/stream-token`,

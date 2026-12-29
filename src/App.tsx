@@ -144,6 +144,9 @@ export default function App() {
   const [draggingFiles, setDraggingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  // Maps upload task id -> server uploadId so a cancelled upload can clean up
+  // the chunks already stored on the server.
+  const uploadIdsRef = useRef<Map<string, string>>(new Map());
   // Count of browser downloads started but not yet assumed finished (used to
   // warn before closing the tab mid-download).
   const [activeDownloads, setActiveDownloads] = useState(0);
@@ -553,17 +556,11 @@ export default function App() {
     };
 
     try {
-      // On the web (no desktop bridge) the browser uploads each chunk straight
-      // to Telegram, so the whole chunk is held in tab memory. Cap it at 64 MB
-      // so a big video can't blow up the tab; desktop keeps the server default.
-      const directBrowserChunkBytes =
-        !isDesktopApp() && !isNativeApp() ? 64 * 1024 * 1024 : undefined;
       const init = await api.initUpload({
         fileName: file.name,
         mimeType: file.type || 'application/octet-stream',
         size: file.size,
         parentId: targetParentId,
-        chunkSizeBytes: directBrowserChunkBytes,
       });
 
       setUploadTasks((prev) =>
@@ -571,6 +568,7 @@ export default function App() {
           t.id === taskId ? { ...t, totalChunks: Math.max(1, init.totalChunks) } : t
         )
       );
+      uploadIdsRef.current.set(taskId, init.uploadId);
 
       const startedAt = Date.now();
       const bytesByChunk = new Map<number, number>();
@@ -1009,7 +1007,7 @@ export default function App() {
       );
       notify(`Uploaded "${file.name}".`);
     } catch (err) {
-      const isAbort = (err as Error).name === 'AbortError';
+      const isAbort = (err as Error).name === 'AbortError' || controller.signal.aborted;
       setUploadTasks((prev) =>
         prev.map((t) =>
           t.id === taskId
@@ -1024,6 +1022,7 @@ export default function App() {
       if (!isAbort) notify((err as Error).message || `Upload failed for ${file.name}.`, 'error');
     } finally {
       uploadControllersRef.current.delete(taskId);
+      uploadIdsRef.current.delete(taskId);
     }
   };
 
@@ -1706,6 +1705,13 @@ export default function App() {
         tasks={uploadTasks}
         onCancel={(id) => {
           uploadControllersRef.current.get(id)?.abort();
+          // Delete the chunks already uploaded for this file on the server
+          // (local chunk files + Telegram messages).
+          const uploadId = uploadIdsRef.current.get(id);
+          if (uploadId) {
+            uploadIdsRef.current.delete(id);
+            void api.cancelUpload(uploadId).catch(() => undefined);
+          }
           // Let the Electron main process stop an in-flight direct chunk too.
           try {
             const desktop = (

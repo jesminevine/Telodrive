@@ -2651,6 +2651,75 @@ async function startServer(): Promise<void> {
     res.status(201).json({ item: newItem, stats: computeStats(items) });
   });
 
+  // Cancels an in-progress upload and deletes everything already sent for it:
+  // partial/committed local chunk files and Telegram messages.
+  app.post('/api/files/upload/:uploadId/cancel', requireAuth, async (req, res) => {
+    const uploadId = req.params.uploadId;
+    const uploads = loadUploads();
+    const upload = uploads[uploadId];
+
+    const telegramMessageIds: number[] = [];
+    if (upload) {
+      for (const chunk of Object.values(upload.chunks)) {
+        if (chunk.telegramMessageId) telegramMessageIds.push(chunk.telegramMessageId);
+      }
+    }
+
+    // Delete chunk messages already stored in the linked Telegram channel.
+    if (telegramMessageIds.length > 0) {
+      const tg = getRawTelegramConfig();
+      const mt = tg.mtproto;
+      if (mt?.sessionString && mt?.activeChannel?.id) {
+        try {
+          await deleteMessagesViaMtproto(mt, mt.activeChannel.id, telegramMessageIds);
+        } catch (err) {
+          console.warn(
+            `[cancel] Could not delete Telegram messages for ${uploadId}: ${(err as Error).message}`
+          );
+        }
+      }
+      // Remove locally cached copies of Telegram chunks
+      for (const msgId of telegramMessageIds) {
+        try {
+          const cachePath = safeChunkPath(`tg_${msgId}.chunk`);
+          if (fs.existsSync(cachePath)) fs.unlinkSync(cachePath);
+        } catch {
+          // Ignore cache cleanup failures
+        }
+      }
+    }
+
+    // Delete local chunk files (partial parts or committed chunks) for this upload.
+    let removedFiles = 0;
+    try {
+      if (fs.existsSync(CHUNKS_DIR)) {
+        for (const entry of fs.readdirSync(CHUNKS_DIR)) {
+          if (entry.startsWith(`${uploadId}_`)) {
+            try {
+              fs.rmSync(path.join(CHUNKS_DIR, entry), { force: true });
+              removedFiles += 1;
+            } catch {
+              // Ignore individual file errors
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore directory errors
+    }
+
+    if (upload) {
+      delete uploads[uploadId];
+      saveUploads(uploads);
+    }
+
+    res.json({
+      ok: true,
+      deletedTelegramMessages: telegramMessageIds.length,
+      deletedLocalChunks: removedFiles,
+    });
+  });
+
   // --- Signed Stream Tokens & HTTP Range Streaming ---
   app.post('/api/files/:id/stream-token', requireAuth, (req, res) => {
     const items = loadItems();
