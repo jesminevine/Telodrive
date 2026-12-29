@@ -13,7 +13,7 @@ import type { AuthStatus } from '../types/drive';
 import { api } from '../services/api';
 import { buildWindowsMountScript } from '../utils/driveLogic';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { resolveApiUrl } from '../utils/platform';
+import { fetchApi, resolveApiUrl } from '../utils/platform';
 
 interface AppsAndMountsViewProps {
   webdav: AuthStatus['webdav'];
@@ -43,13 +43,13 @@ export const AppsAndMountsView: React.FC<AppsAndMountsViewProps> = ({ webdav, on
 
   useEffect(() => {
     let active = true;
-    fetch(resolveApiUrl('/api/downloads/android/status'), { cache: 'no-store' })
+    fetchApi('/api/downloads/android/status', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data) setApkStatus(data);
       })
       .catch(() => {});
-    fetch(resolveApiUrl('/api/downloads/windows/status'), { cache: 'no-store' })
+    fetchApi('/api/downloads/windows/status', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data) setExeStatus(data);

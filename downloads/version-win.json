@@ -1,6 +1,6 @@
 {
-  "version": "1.0.16",
-  "versionCode": 30,
-  "sizeBytes": 127664382,
-  "releaseNotes": "TeloDrive v1.0.16 — Auto-upgrade old saved server address to the Railway backend, clearer server status message."
+  "version": "1.0.17",
+  "versionCode": 31,
+  "sizeBytes": 127664297,
+  "releaseNotes": "TeloDrive v1.0.17 — Web app now falls back to the Railway backend when the local static page has no API."
 }

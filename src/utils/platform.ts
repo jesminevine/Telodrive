@@ -4,8 +4,8 @@ const DEVICE_ACCOUNTS_KEY = 'telocrate-device-account-ids';
 const SERVER_URL_KEY = 'telocrate-server-url';
 const REMEMBER_LOGIN_KEY = 'telodrive-remember-login';
 export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend-production-57c7dd9f.up.railway.app';
-export const APP_VERSION = '1.0.16';
-export const APP_VERSION_CODE = 30;
+export const APP_VERSION = '1.0.17';
+export const APP_VERSION_CODE = 31;
 
 export function isRememberLoginEnabled(): boolean {
   try {
@@ -273,4 +273,40 @@ export function resolveApiUrl(path: string): string {
     // fall through to relative
   }
   return path;
+}
+
+function isAbsoluteUrl(target: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(target);
+}
+
+/**
+ * Fetch an API path with a safe fallback. When the page is served on localhost
+ * by something other than the TeloDrive server (e.g. `vite preview`, Live
+ * Server, or a plain static file server) a relative /api request answers with
+ * index.html instead of JSON. In that case retry against the default backend
+ * so the app still connects instead of showing "Cannot reach TeloDrive server".
+ */
+export async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
+  const primary = resolveApiUrl(path);
+  if (isAbsoluteUrl(primary)) {
+    return fetch(primary, init);
+  }
+  try {
+    const res = await fetch(primary, init);
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) return res;
+    // Static host answered with a web page, not the API — try the default backend.
+  } catch {
+    // Same-origin API unreachable — try the default backend.
+  }
+  const fallback = await fetch(`${DEFAULT_LAN_SERVER_URL}${path}`, init);
+  try {
+    if ((fallback.headers.get('content-type') || '').includes('application/json')) {
+      // Remember the working backend so uploads and stream URLs use it too.
+      setConfiguredServerUrl(DEFAULT_LAN_SERVER_URL);
+    }
+  } catch {
+    // Ignore header/storage errors
+  }
+  return fallback;
 }

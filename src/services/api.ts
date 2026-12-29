@@ -6,7 +6,7 @@ import type {
   TelegramChannelInfo,
   TelegramPublicConfig,
 } from '../types/drive';
-import { addDeviceAccountId, getDeviceAccountIds, isDesktopApp, isNativeApp, isRememberLoginEnabled, resolveApiUrl, setRememberLoginEnabled } from '../utils/platform';
+import { addDeviceAccountId, fetchApi, getDeviceAccountIds, isDesktopApp, isNativeApp, isRememberLoginEnabled, resolveApiUrl, setRememberLoginEnabled } from '../utils/platform';
 
 const SESSION_STORAGE_KEY = 'teledrive-session-token';
 
@@ -153,7 +153,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(resolveApiUrl(url), { ...init, headers });
+  const res = await fetchApi(url, { ...init, headers });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {

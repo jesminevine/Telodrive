@@ -6,6 +6,7 @@ import { formatBytes } from '../utils/driveLogic';
 import {
   APP_VERSION,
   APP_VERSION_CODE,
+  fetchApi,
   hasAppLockPin,
   isAppLockEnabled,
   isDesktopApp,
@@ -254,7 +255,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setUpdateMessage(null);
     try {
       const endpoint = runningDesktop ? '/api/app/update/windows' : '/api/app/update';
-      const res = await fetch(resolveApiUrl(endpoint), { cache: 'no-store' });
+      const res = await fetchApi(endpoint, { cache: 'no-store' });
       if (!res.ok) throw new Error('Could not reach update server.');
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {

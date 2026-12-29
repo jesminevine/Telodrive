@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { formatBytes } from '../utils/driveLogic';
 import { getSessionToken } from '../services/api';
-import { resolveApiUrl } from '../utils/platform';
+import { fetchApi, resolveApiUrl } from '../utils/platform';
 import { TeloCrateLogo } from './TeloCrateLogo';
 
 interface SharedFileInfo {
@@ -61,7 +61,7 @@ export const SharedFileViewer: React.FC<SharedFileViewerProps> = ({ token, onGoH
       try {
         const headers: Record<string, string> = {};
         if (sessionTok) headers.Authorization = `Bearer ${sessionTok}`;
-        const res = await fetch(resolveApiUrl(`/api/share/${encodeURIComponent(token)}/info`), {
+        const res = await fetchApi(`/api/share/${encodeURIComponent(token)}/info`, {
           cache: 'no-store',
           headers,
         });
@@ -106,7 +106,7 @@ export const SharedFileViewer: React.FC<SharedFileViewerProps> = ({ token, onGoH
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sessionTok) headers.Authorization = `Bearer ${sessionTok}`;
-      const res = await fetch(resolveApiUrl(`/api/share/${encodeURIComponent(token)}`), {
+      const res = await fetchApi(`/api/share/${encodeURIComponent(token)}`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({ name: draftName.trim() }),
