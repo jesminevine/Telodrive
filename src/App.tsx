@@ -510,8 +510,22 @@ export default function App() {
   };
 
   // --- Unlimited Chunked File Uploader ---
+  // crypto.randomUUID is only available in secure contexts (HTTPS or localhost).
+  // When the app is opened from a LAN IP (e.g. http://192.168.x.x:3000) it is
+  // undefined and calling it would throw before the upload task could start.
+  const makeUploadTaskId = () => {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return `task-${crypto.randomUUID().slice(0, 8)}`;
+      }
+    } catch {
+      // Fall through to the non-crypto fallback
+    }
+    return `task-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  };
+
   const uploadSingleFile = async (file: File, targetParentId: string | null) => {
-    const taskId = `task-${crypto.randomUUID().slice(0, 8)}`;
+    const taskId = makeUploadTaskId();
     const controller = new AbortController();
     uploadControllersRef.current.set(taskId, controller);
 
