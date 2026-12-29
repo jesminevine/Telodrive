@@ -152,7 +152,7 @@ async function computeSha256Prefix(bytes: Uint8Array): Promise<string> {
   return '';
 }
 
-async function resolvePeer(client: TelegramClientType, channelId: string) {
+async function resolvePeerOnce(client: TelegramClientType, channelId: string) {
   const peer = `-100${String(channelId).replace(/^-100/, '')}`;
   try {
     return await client.getInputEntity(peer);
@@ -164,6 +164,29 @@ async function resolvePeer(client: TelegramClientType, channelId: string) {
     }
     return client.getInputEntity(peer);
   }
+}
+
+// Resolve the channel across the pooled WSS clients. The first WSS socket after
+// connect can be slow (cold MTProto session / DNS / handshake), so try each
+// client in the pool before giving up instead of hard-failing on client[0].
+async function resolvePeer(
+  clients: TelegramClientType[],
+  channelId: string,
+  timeoutMs = 20000
+) {
+  let lastErr: unknown = null;
+  for (let i = 0; i < clients.length; i += 1) {
+    try {
+      return await withTimeout(
+        resolvePeerOnce(clients[i], channelId),
+        timeoutMs,
+        'Resolving Telegram channel'
+      );
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Could not resolve Telegram channel');
 }
 
 export async function directBrowserUploadChunk(opts: {
@@ -210,11 +233,7 @@ export async function directBrowserUploadChunk(opts: {
       : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
 
   const clients = await getClientPool(lib, apiId, apiHash, sessionString);
-  const resolvedPeer = await withTimeout(
-    resolvePeer(clients[0], channelId),
-    15000,
-    'Resolving Telegram channel'
-  );
+  const resolvedPeer = await resolvePeer(clients, channelId);
   let nextPart = 0;
   let bytesUploaded = 0;
   let lastProgressEmit = 0;
