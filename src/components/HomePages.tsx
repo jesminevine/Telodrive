@@ -1,7 +1,9 @@
 import React from 'react';
 import {
   ArrowRight,
+  Code2,
   Download,
+  ExternalLink,
   FolderKanban,
   HardDriveDownload,
   KeyRound,
@@ -356,6 +358,37 @@ export const SecurityPage: React.FC<PageCallbacks> = ({
             anytime from Settings → Security.
           </p>
         </div>
+      </div>
+
+      {/* Open source card */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+        <div className="flex items-start gap-4">
+          <div className="w-11 h-11 rounded-xl bg-[#e8f0fe] dark:bg-sky-950/70 text-[#1a73e8] dark:text-sky-400 flex items-center justify-center shrink-0">
+            <Code2 className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+              100% Open Source
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
+              TeloDrive is an open-source project. Anyone can inspect the source code, audit how
+              sessions and uploads are handled, contribute improvements, or self-host their own
+              instance.
+            </p>
+            <p className="text-xs font-mono text-slate-500 dark:text-slate-400 break-all pt-0.5">
+              https://github.com/jesminevine/Telodrive
+            </p>
+          </div>
+        </div>
+        <a
+          href="https://github.com/jesminevine/Telodrive"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#1a73e8] hover:bg-[#1557b0] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+        >
+          <span>View on GitHub</span>
+          <ExternalLink className="w-4 h-4" />
+        </a>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 dark:border-slate-800 pt-8">
