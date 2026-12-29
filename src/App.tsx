@@ -686,7 +686,7 @@ export default function App() {
         // never idle during the (slower) Telegram upload phase.
         const runRelayPipeline = async (startChunk: number) => {
           if (startChunk >= init.totalChunks) return;
-          const DATA_CONCURRENCY = 4;
+          const DATA_CONCURRENCY = 2;
 
           // Track which chunks are fully uploaded to the server.
           const uploadedChunks = new Set<number>();

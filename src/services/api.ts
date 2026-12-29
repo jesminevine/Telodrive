@@ -510,8 +510,8 @@ export const api = {
     signal?: AbortSignal,
     onPartProgress?: (bytesDone: number) => void
   ) => {
-    const SUB_PART_BYTES = 16 * 1024 * 1024; // 16 MB max per HTTP request
-    const CONCURRENCY = 4; // 4 sub-parts in parallel per chunk
+    const SUB_PART_BYTES = 8 * 1024 * 1024; // 8 MB per HTTP request (less bufferbloat on slow uplinks)
+    const CONCURRENCY = 3; // 3 sub-parts in parallel per chunk
     const totalParts = Math.max(1, Math.ceil(data.size / SUB_PART_BYTES));
     let chunkBytesDone = 0;
 
@@ -524,17 +524,32 @@ export const api = {
         try {
           const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
           if (sessionToken) headers.set('Authorization', `Bearer ${sessionToken}`);
-          const res = await fetch(
-            resolveApiUrl(
-              `/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/part/${p}?totalParts=${totalParts}&partSize=${SUB_PART_BYTES}`
-            ),
-            {
-              method: 'PUT',
-              headers,
-              body: slice,
-              signal,
-            }
-          );
+          // Give a stuck upload a hard deadline so it can be retried instead of
+          // hanging forever (a stalled socket made the bar sit at 100% with no
+          // progress while the server never received the part).
+          const timeoutController = new AbortController();
+          const timeoutId = setTimeout(() => timeoutController.abort(), 180_000);
+          const partSignal = signal
+            ? AbortSignal.any
+              ? AbortSignal.any([signal, timeoutController.signal])
+              : timeoutController.signal
+            : timeoutController.signal;
+          let res: Response;
+          try {
+            res = await fetch(
+              resolveApiUrl(
+                `/api/files/upload/${encodeURIComponent(uploadId)}/chunk/${index}/part/${p}?totalParts=${totalParts}&partSize=${SUB_PART_BYTES}`
+              ),
+              {
+                method: 'PUT',
+                headers,
+                body: slice,
+                signal: partSignal,
+              }
+            );
+          } finally {
+            clearTimeout(timeoutId);
+          }
           if (!res.ok) {
             const body = (await res.json().catch(() => ({}))) as { error?: string };
             throw new Error(

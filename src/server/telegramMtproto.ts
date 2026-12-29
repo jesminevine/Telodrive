@@ -937,7 +937,11 @@ export async function prewarmTelegramUpload(
     const peer = `-100${String(channelId).replace(/^-100/, '')}`;
     for (let i = 0; i < UPLOAD_POOL_SIZE; i += 1) {
       const client = await getPooledUploadClient(cfg);
+      // Resolve the channel entity AND warm the exported sender that the
+      // SaveBigFilePart calls actually use (it is a separate connection that
+      // otherwise does its DH handshake on the first upload part).
       client.getInputEntity(peer).catch(() => undefined);
+      client.getSender(client.session.dcId).catch(() => undefined);
     }
   } catch {
     // Pre-warm is best-effort; real upload will retry connect on its own.
