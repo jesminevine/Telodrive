@@ -18,4 +18,7 @@ downloads/builder-*.yml
 downloads/.icon-ico/
 .aistudio/
 .idea/
+# Local-only publish panel — must never be pushed to GitHub
+scripts/publish-panel.mjs
+.panel/
 
