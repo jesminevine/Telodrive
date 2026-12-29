@@ -21,6 +21,10 @@ const IN_FLIGHT_PER_CONNECTION = 16; // 64 total 512 KB parts continuously in fl
 
 const poolCache = new Map<string, TelegramClientType[]>();
 
+// Cache the resolved InputPeer per channel so chunks 2..N don't repeat the
+// (relatively slow) getDialogs resolution over the browser WebSocket.
+const peerCache = new Map<string, unknown>();
+
 type TelegramLib = {
   Api: typeof import('telegram').Api;
   TelegramClient: typeof import('telegram').TelegramClient;
@@ -157,8 +161,13 @@ async function resolvePeerOnce(client: TelegramClientType, channelId: string) {
   try {
     return await client.getInputEntity(peer);
   } catch {
+    // Private channels need the access hash, which is only on the channel
+    // object (not in the bare id). Fetch a *small* dialog slice — limit 100
+    // downloads far too much over a browser WebSocket and can blow the
+    // 20s timeout. A few dialogs is enough to find the drive channel (it's
+    // usually near the top because we write into it constantly).
     try {
-      await client.getDialogs({ limit: 100 });
+      await client.getDialogs({ limit: 15 });
     } catch {
       // Ignore
     }
@@ -173,15 +182,21 @@ async function resolvePeer(
   clients: TelegramClientType[],
   channelId: string,
   timeoutMs = 20000
-) {
+): Promise<Awaited<ReturnType<TelegramClientType['getInputEntity']>>> {
+  const cached = peerCache.get(channelId) as
+    | Awaited<ReturnType<TelegramClientType['getInputEntity']>>
+    | undefined;
+  if (cached) return cached;
   let lastErr: unknown = null;
   for (let i = 0; i < clients.length; i += 1) {
     try {
-      return await withTimeout(
+      const peer = await withTimeout(
         resolvePeerOnce(clients[i], channelId),
         timeoutMs,
         'Resolving Telegram channel'
       );
+      peerCache.set(channelId, peer);
+      return peer;
     } catch (err) {
       lastErr = err;
     }
