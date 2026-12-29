@@ -2472,10 +2472,35 @@ async function startServer(): Promise<void> {
           `[commit] chunk ${index + 1}/${upload.totalChunks} size=${(uploadSize / 1024 / 1024).toFixed(1)}MB telegram=${(tgMs / 1000).toFixed(1)}s (${mbps.toFixed(2)} MB/s) total=${(totalMs / 1000).toFixed(1)}s`
         );
       } catch (err) {
-        res.status(502).json({
-          error: `Telegram channel upload failed on chunk ${index + 1}: ${(err as Error).message}`,
-        });
-        return;
+        const errMsg = String((err as Error)?.message || err || '');
+        const sessionDead =
+          /AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|AUTH_KEY_PERM_EMPTY|SESSION_REVOKED|SESSION_EXPIRED|USER_DEACTIVATED/i.test(
+            errMsg
+          );
+        if (sessionDead) {
+          // The Telegram login was revoked/expired (e.g. logged out in the
+          // Telegram app). Don't fail the upload — keep the chunk in local
+          // storage and drop the dead session so the app shows Telegram as
+          // disconnected and future uploads go straight to the local vault.
+          console.warn(
+            `[commit] Telegram session is invalid (${errMsg}); storing chunk ${index + 1} in local vault instead.`
+          );
+          try {
+            const disk = readJson<StoredTelegramConfig>(TG_PATH, {});
+            if (disk.mtproto?.sessionString) {
+              delete disk.mtproto.sessionString;
+              writeJsonAtomic(TG_PATH, disk);
+            }
+          } catch {
+            // Best-effort cleanup; the upload still succeeds locally.
+          }
+          // chunkMeta.backend remains 'local_vault' (data file is on disk).
+        } else {
+          res.status(502).json({
+            error: `Telegram channel upload failed on chunk ${index + 1}: ${(err as Error).message}`,
+          });
+          return;
+        }
       }
     }
 
