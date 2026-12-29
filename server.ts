@@ -3114,25 +3114,13 @@ async function startServer(): Promise<void> {
       apkAvailable: true,
       sizeBytes: stat ? stat.size : Number(versionInfo.sizeBytes || 0),
       updatedAt: stat ? stat.mtime.toISOString() : null,
-      downloadUrl: exists ? '/api/downloads/android/TeloDrive.apk' : remoteUrl,
+      downloadUrl: remoteUrl,
     });
   });
 
   app.get('/api/downloads/android/status', (_req, res) => {
-    if (fs.existsSync(ANDROID_APK_PATH)) {
-      const stat = fs.statSync(ANDROID_APK_PATH);
-      res.json({
-        available: true,
-        fileName: 'TeloDrive.apk',
-        sizeBytes: stat.size,
-        updatedAt: stat.mtime.toISOString(),
-        downloadUrl: '/api/downloads/android/TeloDrive.apk',
-      });
-      return;
-    }
-    // This server has no local APK file (e.g. deployed without the gitignored
-    // downloads folder) — fall back to the GitHub release asset instead of
-    // showing "not built yet".
+    // Always point downloads at the GitHub release assets so the button
+    // automatically serves the newest published version.
     const versionInfo = readJson<{ apkUrl?: string; sizeBytes?: number }>(
       ANDROID_VERSION_PATH,
       {}
@@ -3147,14 +3135,9 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/downloads/android/TeloDrive.apk', (_req, res) => {
-    if (!fs.existsSync(ANDROID_APK_PATH)) {
-      const versionInfo = readJson<{ apkUrl?: string }>(ANDROID_VERSION_PATH, {});
-      res.redirect(302, versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`);
-      return;
-    }
-    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', 'attachment; filename="TeloDrive.apk"');
-    res.sendFile(ANDROID_APK_PATH);
+    // Always redirect to the GitHub release asset (newest published version).
+    const versionInfo = readJson<{ apkUrl?: string }>(ANDROID_VERSION_PATH, {});
+    res.redirect(302, versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`);
   });
 
   // --- Direct Windows installer (.exe) download & in-app update endpoints ---
@@ -3183,23 +3166,13 @@ async function startServer(): Promise<void> {
       exeAvailable: true,
       sizeBytes: stat ? stat.size : Number(meta.sizeBytes || 0),
       updatedAt: stat ? stat.mtime.toISOString() : null,
-      downloadUrl: exists ? '/api/downloads/windows/TeloDrive-Setup.exe' : remoteUrl,
+      downloadUrl: remoteUrl,
     });
   });
 
   app.get('/api/downloads/windows/status', (_req, res) => {
-    if (fs.existsSync(WINDOWS_EXE_PATH)) {
-      const stat = fs.statSync(WINDOWS_EXE_PATH);
-      res.json({
-        available: true,
-        fileName: 'TeloDrive-Setup.exe',
-        sizeBytes: stat.size,
-        updatedAt: stat.mtime.toISOString(),
-        downloadUrl: '/api/downloads/windows/TeloDrive-Setup.exe',
-      });
-      return;
-    }
-    // No local installer on this server — fall back to the GitHub release asset.
+    // Always point downloads at the GitHub release assets so the button
+    // automatically serves the newest published version.
     const meta = readJson<{ exeUrl?: string; sizeBytes?: number }>(WINDOWS_VERSION_PATH, {});
     res.json({
       available: true,
@@ -3211,14 +3184,9 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/downloads/windows/TeloDrive-Setup.exe', (_req, res) => {
-    if (!fs.existsSync(WINDOWS_EXE_PATH)) {
-      const meta = readJson<{ exeUrl?: string }>(WINDOWS_VERSION_PATH, {});
-      res.redirect(302, meta.exeUrl || `${GITHUB_RELEASE_BASE}/TeloDrive-Setup.exe`);
-      return;
-    }
-    res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
-    res.setHeader('Content-Disposition', 'attachment; filename="TeloDrive-Setup.exe"');
-    res.sendFile(WINDOWS_EXE_PATH);
+    // Always redirect to the GitHub release asset (newest published version).
+    const meta = readJson<{ exeUrl?: string }>(WINDOWS_VERSION_PATH, {});
+    res.redirect(302, meta.exeUrl || `${GITHUB_RELEASE_BASE}/TeloDrive-Setup.exe`);
   });
 
   // Ensure unused Readable import isn't flagged; keep ready for future streaming adapters

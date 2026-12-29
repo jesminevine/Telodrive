@@ -4,6 +4,12 @@ const DEVICE_ACCOUNTS_KEY = 'telocrate-device-account-ids';
 const SERVER_URL_KEY = 'telocrate-server-url';
 const REMEMBER_LOGIN_KEY = 'telodrive-remember-login';
 export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend-production-57c7dd9f.up.railway.app';
+// GitHub release downloads. `releases/latest/download/...` always resolves to
+// the newest published release, so website download links update automatically
+// whenever a new release is created.
+export const LATEST_RELEASE_BASE = 'https://github.com/jesminevine/Telodrive/releases/latest/download';
+export const ANDROID_APK_DOWNLOAD_URL = `${LATEST_RELEASE_BASE}/TeloDrive.apk`;
+export const WINDOWS_INSTALLER_DOWNLOAD_URL = `${LATEST_RELEASE_BASE}/TeloDrive-Setup.exe`;
 export const APP_VERSION = '1.0.3';
 export const APP_VERSION_CODE = 33;
 

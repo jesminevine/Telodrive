@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { HomeHeroVisual } from './HomeHeroVisual';
 import { TeloCrateLogo } from './TeloCrateLogo';
-import { resolveApiUrl } from '../utils/platform';
+import { ANDROID_APK_DOWNLOAD_URL, WINDOWS_INSTALLER_DOWNLOAD_URL } from '../utils/platform';
 
 export type PublicPage = 'overview' | 'features' | 'security' | 'apps';
 
@@ -424,9 +424,17 @@ export const AppsPage: React.FC<PageCallbacks> = ({ onOpenSignIn }) => (
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <a
-              href={resolveApiUrl('/api/downloads/android/TeloDrive.apk')}
-              download="TeloDrive.apk"
+              href={WINDOWS_INSTALLER_DOWNLOAD_URL}
+              download="TeloDrive-Setup.exe"
               className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-[#1a73e8] hover:bg-[#1557b0] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-sm font-semibold transition-colors whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download Windows App (.exe)</span>
+            </a>
+            <a
+              href={ANDROID_APK_DOWNLOAD_URL}
+              download="TeloDrive.apk"
+              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               <span>Download Android App (.apk)</span>
