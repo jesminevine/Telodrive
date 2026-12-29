@@ -748,10 +748,11 @@ export default function App() {
             }
           );
 
-          // Commit chunks as soon as they are uploaded (pipelined). Commits run
-          // up to 2 at a time to keep the Telegram upload link saturated; the
-          // final file order is still chunk-index based (see /complete).
-          const COMMIT_CONCURRENCY = 2;
+          // Commit chunks as soon as they are uploaded (pipelined). The server
+          // now streams parts with a sliding window, so 3 concurrent commits
+          // keeps the Telegram link saturated; final file order is still
+          // chunk-index based (see /complete).
+          const COMMIT_CONCURRENCY = 3;
           let nextCommitChunk = startChunk;
           const commitWorkers = Array.from(
             { length: Math.min(COMMIT_CONCURRENCY, init.totalChunks - startChunk) },

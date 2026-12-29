@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import QRCode from 'qrcode';
 import { Api, TelegramClient } from 'telegram';
@@ -914,6 +915,93 @@ export async function prewarmTelegramUpload(
   }
 }
 
+// --- Fast MTProto uploader (replaces GramJS sendFile/uploadFile) ---
+//
+// GramJS's uploadFile() has two big throughput problems:
+//   1. It sends parts in *batches* of `workers` and awaits Promise.all for the
+//      whole batch, so the pipe drains (RTT stall) between every batch.
+//   2. It open()s + read()s + close()s the file for EVERY 256 KB part — for a
+//      1.6 GB file that's ~6600 open/close syscalls.
+// This version uses a single open file handle + a *sliding window* of in-flight
+// SaveBigFilePart requests, keeping the connection saturated end-to-end.
+const FAST_PART_BYTES = 512 * 1024; // Telegram MTProto max part size
+const FAST_WINDOW = 32; // parts in flight (32 * 512KB = 16 MB in flight)
+
+async function uploadFileFastMtproto(
+  client: TelegramClient,
+  filePath: string,
+  fileSize: number,
+  onProgress?: (bytesDone: number) => void
+): Promise<{ id: ReturnType<typeof import('telegram/Helpers').returnBigInt>; parts: number }> {
+  const Helpers = await import('telegram/Helpers');
+  const fileId = Helpers.readBigIntFromBuffer(Helpers.generateRandomBytes(8), true, true);
+  const isLarge = fileSize > 10 * 1024 * 1024;
+  const partSize = FAST_PART_BYTES;
+  const partCount = Math.max(1, Math.ceil(fileSize / partSize));
+  const fh = await fs.promises.open(filePath, 'r');
+  let nextPart = 0;
+  let doneBytes = 0;
+  let lastEmit = 0;
+
+  const uploadOne = async (partIdx: number): Promise<void> => {
+    const start = partIdx * partSize;
+    const len = Math.min(partSize, fileSize - start);
+    const buf = Buffer.allocUnsafe(len);
+    await fh.read(buf, 0, len, start);
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const sender = await client.getSender(client.session.dcId);
+        await sender.send(
+          isLarge
+            ? new Api.upload.SaveBigFilePart({
+                fileId,
+                filePart: partIdx,
+                fileTotalParts: partCount,
+                bytes: buf,
+              })
+            : new Api.upload.SaveFilePart({
+                fileId,
+                filePart: partIdx,
+                bytes: buf,
+              })
+        );
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const waitSec =
+          err && typeof (err as { seconds?: number }).seconds === 'number'
+            ? (err as { seconds: number }).seconds
+            : 0;
+        await new Promise((r) => setTimeout(r, waitSec > 0 ? waitSec * 1000 : 300 * (attempt + 1)));
+      }
+    }
+    if (lastErr) throw lastErr;
+    doneBytes += len;
+    const now = Date.now();
+    if (onProgress && (now - lastEmit > 150 || doneBytes >= fileSize)) {
+      lastEmit = now;
+      onProgress(doneBytes);
+    }
+  };
+
+  try {
+    const workers = Array.from({ length: Math.min(FAST_WINDOW, partCount) }, async () => {
+      while (true) {
+        const idx = nextPart;
+        if (idx >= partCount) return;
+        nextPart += 1;
+        await uploadOne(idx);
+      }
+    });
+    await Promise.all(workers);
+  } finally {
+    await fh.close();
+  }
+  return { id: fileId, parts: partCount };
+}
+
 export async function uploadChunkViaMtproto(
   cfg: StoredMtprotoConfig,
   channelId: string,
@@ -939,20 +1027,37 @@ export async function uploadChunkViaMtproto(
         ? fileName
         : `${fileName}.part${String(chunkIndex).padStart(4, '0')}`;
     const totalLength = typeof fileSize === 'number' && fileSize >= 0 ? fileSize : data.length;
-    const customFile = localFilePath
-      ? new CustomFile(partName, totalLength, localFilePath)
-      : new CustomFile(partName, totalLength, '', data);
     const peer = `-100${channelId.replace(/^-100/, '')}`;
     const caption = encrypted
       ? `TeloDrive encrypted chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`
       : totalChunks === 1
         ? fileName
         : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
+
+    // Fast path: stream the chunk file with a sliding window of parts, then
+    // send the single document message referencing the uploaded file.
+    if (localFilePath) {
+      const uploaded = await uploadFileFastMtproto(client, localFilePath, totalLength);
+      const inputFile = new Api.InputFileBig({
+        id: uploaded.id,
+        parts: uploaded.parts,
+        name: partName,
+      });
+      const sent = await client.sendFile(peer, {
+        file: inputFile,
+        forceDocument: true,
+        caption,
+        workers: 1,
+      });
+      return { messageId: sent.id };
+    }
+
+    const customFile = new CustomFile(partName, totalLength, '', data);
     const sent = await client.sendFile(peer, {
       file: customFile,
       forceDocument: encrypted || totalChunks > 1,
       caption,
-      workers: 32,
+      workers: 48,
     });
     return { messageId: sent.id };
   } catch (err) {
