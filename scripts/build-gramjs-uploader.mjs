@@ -15,6 +15,7 @@ const stub = path.resolve(root, 'src/utils/nodeStub.cjs');
 
 const alias = {
   // Browser-safe polyfills for Node built-ins used by GramJS
+  crypto: path.resolve(root, 'node_modules/telegram/crypto/crypto.js'),
   util: path.resolve(root, 'src/utils/utilPolyfill.ts'),
   os: path.resolve(root, 'src/utils/osPolyfill.ts'),
   path: path.resolve(root, 'src/utils/pathPolyfill.ts'),
@@ -25,7 +26,6 @@ const alias = {
 
 // Node-only modules that may be referenced (never used on the browser path)
 const stubModules = [
-  'crypto',
   'net',
   'tls',
   'stream',
