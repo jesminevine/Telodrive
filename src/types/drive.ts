@@ -102,6 +102,9 @@ export interface TelegramChannelInfo {
   title: string;
   isPrivate: boolean;
   participantCount?: number;
+  // Needed by browser clients to build an InputPeerChannel without a dialogs
+  // round-trip (private channels can't be resolved by bare id).
+  accessHash?: string;
 }
 
 export interface TelegramChannelCheckResult {

@@ -218,6 +218,7 @@ async function listUserChannels(client: TelegramClient): Promise<TelegramChannel
         title: entity.title || 'Untitled channel',
         isPrivate: !entity.username,
         participantCount: entity.participantsCount ?? undefined,
+        accessHash: entity.accessHash ? String(entity.accessHash) : undefined,
       });
     }
   }
@@ -379,6 +380,7 @@ export async function createPrivateChannel(
     title: created.title || cleanTitle,
     isPrivate: true,
     participantCount: 1,
+    accessHash: created.accessHash ? String(created.accessHash) : undefined,
   };
 }
 
@@ -769,6 +771,33 @@ export async function verifyTwoFactorPassword(
   pendingFlows.delete(flowId);
   await destroyClientSafely(flow.client);
   return { status: 'authorized', account, sessionString, channelCheck };
+}
+
+// Returns the accessHash for a channel id (needed by the browser to build an
+// InputPeerChannel for direct uploads without a getDialogs round-trip).
+// Scans the user's dialogs; returns null if the channel isn't found.
+export async function getChannelAccessHashWithSession(
+  cfg: StoredMtprotoConfig,
+  channelId: string
+): Promise<string | null> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) return null;
+  const cleanId = String(channelId).replace(/^-100/, '');
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  try {
+    await client.connect();
+    const dialogs = await client.getDialogs({ limit: 200 });
+    for (const dialog of dialogs) {
+      const entity = dialog.entity;
+      if (entity instanceof Api.Channel && String(entity.id) === cleanId) {
+        return entity.accessHash ? String(entity.accessHash) : null;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await destroyClientSafely(client);
+  }
 }
 
 export async function inspectExistingChannelsWithSession(

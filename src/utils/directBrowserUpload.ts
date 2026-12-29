@@ -12,6 +12,7 @@ export type DirectBrowserUploadOptions = {
   apiHash: string;
   sessionString: string;
   channelId: string;
+  channelAccessHash?: string;
   fileName: string;
   chunkIndex: number;
   totalChunks: number;

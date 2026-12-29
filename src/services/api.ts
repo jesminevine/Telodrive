@@ -592,6 +592,7 @@ export const api = {
       apiHash?: string;
       sessionString?: string;
       channelId?: string;
+      channelAccessHash?: string | null;
       encryptUploads?: boolean;
     }>('/api/telegram/direct-session'),
 

@@ -23,6 +23,7 @@ import { isValidAccountUsername, normalizeAccountUsername } from './src/utils/au
 import {
   deleteMessagesViaMtproto,
   downloadChunkViaMtproto,
+  getChannelAccessHashWithSession,
   inspectExistingChannelsWithSession,
   pollQrAuthFlow,
   recoverFilesFromChannel,
@@ -2464,7 +2465,7 @@ async function startServer(): Promise<void> {
   // Returns the authenticated user's own MTProto session so desktop/native clients
   // can upload files straight to Telegram (1-hop, full speed) without relaying bytes through Render.
   // API credentials stay on the server (never committed to GitHub or hardcoded in client builds).
-  app.get('/api/telegram/direct-session', requireAuth, (_req, res) => {
+  app.get('/api/telegram/direct-session', requireAuth, async (_req, res) => {
     const tg = getRawTelegramConfig();
     const mt = tg.mtproto;
     if (
@@ -2477,12 +2478,30 @@ async function startServer(): Promise<void> {
       res.json({ enabled: false });
       return;
     }
+    let accessHash = mt.activeChannel.accessHash || null;
+    if (!accessHash) {
+      // Backfill: older installs saved activeChannel without its accessHash.
+      // Without it the browser has to fall back to a slow getDialogs resolve.
+      accessHash = await getChannelAccessHashWithSession(mt, mt.activeChannel.id);
+      if (accessHash) {
+        try {
+          const disk = readJson<StoredTelegramConfig>(TG_PATH, {});
+          if (disk.mtproto?.activeChannel && String(disk.mtproto.activeChannel.id) === String(mt.activeChannel.id)) {
+            disk.mtproto.activeChannel = { ...disk.mtproto.activeChannel, accessHash };
+            writeJsonAtomic(TG_PATH, disk);
+          }
+        } catch {
+          // Backfill persistence is best-effort
+        }
+      }
+    }
     res.json({
       enabled: true,
       apiId: mt.apiId,
       apiHash: mt.apiHash,
       sessionString: mt.sessionString,
       channelId: mt.activeChannel.id,
+      channelAccessHash: accessHash,
       encryptUploads: Boolean(tg.encryptUploads),
     });
   });

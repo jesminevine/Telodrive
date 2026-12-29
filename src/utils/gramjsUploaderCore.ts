@@ -31,6 +31,7 @@ type TelegramLib = {
   StringSession: typeof import('telegram/sessions').StringSession;
   generateRandomBytes: typeof import('telegram/Helpers').generateRandomBytes;
   readBigIntFromBuffer: typeof import('telegram/Helpers').readBigIntFromBuffer;
+  returnBigInt: typeof import('telegram/Helpers').returnBigInt;
 };
 
 let telegramLibPromise: Promise<TelegramLib> | null = null;
@@ -47,6 +48,7 @@ async function loadTelegram(): Promise<TelegramLib> {
       StringSession: sessions.StringSession,
       generateRandomBytes: helpers.generateRandomBytes,
       readBigIntFromBuffer: helpers.readBigIntFromBuffer,
+      returnBigInt: helpers.returnBigInt,
     }));
   }
   return telegramLibPromise;
@@ -156,6 +158,20 @@ async function computeSha256Prefix(bytes: Uint8Array): Promise<string> {
   return '';
 }
 
+// Build the peer synchronously when the server passed the channel accessHash.
+// This avoids any dialogs RPC — the only network work left is the upload itself.
+function buildInputPeerChannel(
+  lib: TelegramLib,
+  channelId: string,
+  accessHash: string
+) {
+  const cleanId = String(channelId).replace(/^-100/, '');
+  return new lib.Api.InputPeerChannel({
+    channelId: lib.returnBigInt(cleanId),
+    accessHash: lib.returnBigInt(accessHash),
+  });
+}
+
 async function resolvePeerOnce(client: TelegramClientType, channelId: string) {
   const peer = `-100${String(channelId).replace(/^-100/, '')}`;
   try {
@@ -179,14 +195,28 @@ async function resolvePeerOnce(client: TelegramClientType, channelId: string) {
 // connect can be slow (cold MTProto session / DNS / handshake), so try each
 // client in the pool before giving up instead of hard-failing on client[0].
 async function resolvePeer(
+  lib: TelegramLib,
   clients: TelegramClientType[],
   channelId: string,
+  accessHash?: string,
   timeoutMs = 20000
 ): Promise<Awaited<ReturnType<TelegramClientType['getInputEntity']>>> {
   const cached = peerCache.get(channelId) as
     | Awaited<ReturnType<TelegramClientType['getInputEntity']>>
     | undefined;
   if (cached) return cached;
+
+  // Fast path: the server gave us the accessHash → no network round-trip.
+  if (accessHash) {
+    try {
+      const peer = buildInputPeerChannel(lib, channelId, accessHash);
+      peerCache.set(channelId, peer);
+      return peer as unknown as Awaited<ReturnType<TelegramClientType['getInputEntity']>>;
+    } catch {
+      // Fall through to the network resolution path
+    }
+  }
+
   let lastErr: unknown = null;
   for (let i = 0; i < clients.length; i += 1) {
     try {
@@ -209,6 +239,7 @@ export async function directBrowserUploadChunk(opts: {
   apiHash: string;
   sessionString: string;
   channelId: string;
+  channelAccessHash?: string;
   fileName: string;
   chunkIndex: number;
   totalChunks: number;
@@ -220,6 +251,7 @@ export async function directBrowserUploadChunk(opts: {
     apiHash,
     sessionString,
     channelId,
+    channelAccessHash,
     fileName,
     chunkIndex,
     totalChunks,
@@ -248,7 +280,7 @@ export async function directBrowserUploadChunk(opts: {
       : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
 
   const clients = await getClientPool(lib, apiId, apiHash, sessionString);
-  const resolvedPeer = await resolvePeer(clients, channelId);
+  const resolvedPeer = await resolvePeer(lib, clients, channelId, channelAccessHash);
   let nextPart = 0;
   let bytesUploaded = 0;
   let lastProgressEmit = 0;

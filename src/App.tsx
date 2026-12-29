@@ -606,6 +606,7 @@ export default function App() {
         apiHash?: string;
         sessionString?: string;
         channelId?: string;
+        channelAccessHash?: string | null;
         encryptUploads?: boolean;
       } | null = null;
       if (init.storageBackend === 'telegram_mtproto') {
@@ -758,6 +759,7 @@ export default function App() {
                   apiHash: directSession.apiHash!,
                   sessionString: directSession.sessionString!,
                   channelId: directSession.channelId!,
+                  channelAccessHash: directSession.channelAccessHash || undefined,
                   fileName: file.name,
                   chunkIndex: i,
                   totalChunks: init.totalChunks,
