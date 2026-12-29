@@ -636,7 +636,8 @@ export default function App() {
         // Telegram in order (chunk 1, 2, 3 ...).
         const runRelayPipeline = async (startChunk: number) => {
           if (startChunk >= init.totalChunks) return;
-          const DATA_CONCURRENCY = 4;
+          // Keep relay chunk concurrency conservative so Render Free (512 MB RAM) never OOMs.
+          const DATA_CONCURRENCY = 2;
           let nextDataChunk = startChunk;
           const dataWorkers = Array.from(
             { length: Math.min(DATA_CONCURRENCY, init.totalChunks - startChunk) },

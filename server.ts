@@ -2349,7 +2349,14 @@ async function startServer(): Promise<void> {
         Number.isFinite(partSizeParam) && partSizeParam > 0
           ? partIndex * Math.floor(partSizeParam)
           : partIndex * (16 * 1024 * 1024);
-      const fd = fs.openSync(targetPath, fs.existsSync(targetPath) ? 'r+' : 'w+');
+      // Atomically ensure the chunk file exists without truncating concurrent parts
+      try {
+        const initFd = fs.openSync(targetPath, 'wx');
+        fs.closeSync(initFd);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+      const fd = fs.openSync(targetPath, 'r+');
       try {
         fs.writeSync(fd, partBuf, 0, partBuf.length, offset);
       } finally {
