@@ -188,18 +188,39 @@ function summarizeUser(user: Api.User): TelegramAccountSummary & { phone?: strin
   };
 }
 
+export type TelegramClientPlatform = 'web' | 'android' | 'windows';
+
+function getClientDeviceInfo(platform?: TelegramClientPlatform): {
+  deviceModel: string;
+  systemVersion: string;
+  appVersion: string;
+} {
+  if (platform === 'android') {
+    return { deviceModel: 'TeloDrive Android', systemVersion: 'Android', appVersion: '1.0.3' };
+  }
+  if (platform === 'windows') {
+    return { deviceModel: 'TeloDrive Windows', systemVersion: 'Windows', appVersion: '1.0.3' };
+  }
+  return { deviceModel: 'TeloDrive Web', systemVersion: 'Web Browser', appVersion: '1.0.3' };
+}
+
 function createTempClient(
   apiId: number,
   apiHash: string,
   sessionString = '',
-  useWSS = true
+  useWSS = true,
+  platform?: TelegramClientPlatform
 ): TelegramClient {
+  const deviceInfo = getClientDeviceInfo(platform);
   const client = new TelegramClient(new StringSession(sessionString), apiId, apiHash, {
     connectionRetries: 3,
     retryDelay: 500,
     autoReconnect: false,
     useWSS,
     timeout: 30,
+    deviceModel: deviceInfo.deviceModel,
+    systemVersion: deviceInfo.systemVersion,
+    appVersion: deviceInfo.appVersion,
   });
   // Short-lived auth/upload/inspect clients never subscribe to real-time updates.
   // Disabling GramJS's background PingDelayDisconnect _updateLoop stops spurious
@@ -458,7 +479,8 @@ async function evaluateChannelsAfterLogin(
 
 export async function startQrAuthFlow(
   apiId: number,
-  apiHash: string
+  apiHash: string,
+  platform?: TelegramClientPlatform
 ): Promise<{
   flowId: string;
   qrDataUrl: string;
@@ -466,7 +488,7 @@ export async function startQrAuthFlow(
   expiresAt: number;
 }> {
   cleanupExpiredFlows();
-  const client = createTempClient(apiId, apiHash);
+  const client = createTempClient(apiId, apiHash, '', true, platform);
   try {
     await client.connect();
 
@@ -607,7 +629,8 @@ export async function pollQrAuthFlow(
 export async function startPhoneAuthFlow(
   apiId: number,
   apiHash: string,
-  rawPhone: string
+  rawPhone: string,
+  platform?: TelegramClientPlatform
 ): Promise<{ flowId: string; phoneNumber: string; expiresAt: number }> {
   cleanupExpiredFlows();
   const phoneNumber = normalizePhoneNumber(rawPhone);
@@ -615,7 +638,7 @@ export async function startPhoneAuthFlow(
     throw new Error('Enter a valid international phone number including country code (e.g. +1 555 234 5678).');
   }
 
-  const client = createTempClient(apiId, apiHash);
+  const client = createTempClient(apiId, apiHash, '', true, platform);
   try {
     await client.connect();
 
@@ -777,6 +800,60 @@ export async function verifyTwoFactorPassword(
 // Returns the accessHash for a channel id (needed by the browser to build an
 // InputPeerChannel for direct uploads without a getDialogs round-trip).
 // Scans the user's dialogs; returns null if the channel isn't found.
+export async function finalizeClientSession(
+  apiId: number,
+  apiHash: string,
+  sessionString: string,
+  baseChannelName = DEFAULT_CHANNEL_BASE,
+  existing?: ExistingChannelState
+): Promise<{
+  account: TelegramAccountSummary;
+  sessionString: string;
+  channelCheck: TelegramChannelCheckResult;
+}> {
+  const cleanSession = String(sessionString || '').trim();
+  if (!cleanSession) {
+    throw new Error('Missing Telegram session string.');
+  }
+  const client = createTempClient(apiId, apiHash, cleanSession);
+  try {
+    await client.connect();
+    const me = (await client.getMe()) as Api.User;
+    if (!me || !me.id) {
+      throw new Error('Could not verify Telegram session.');
+    }
+    const account = summarizeUser(me);
+    const savedSession = String(client.session.save());
+    const channelCheck = await resolveChannelCheckForAuth(
+      client,
+      account,
+      baseChannelName,
+      existing
+    );
+    return {
+      account,
+      sessionString: savedSession,
+      channelCheck,
+    };
+  } finally {
+    await destroyClientSafely(client);
+  }
+}
+
+export async function logoutTelegramSession(cfg: StoredMtprotoConfig): Promise<boolean> {
+  if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) return false;
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  try {
+    await client.connect();
+    await client.invoke(new Api.auth.LogOut());
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await destroyClientSafely(client);
+  }
+}
+
 export async function getChannelAccessHashWithSession(
   cfg: StoredMtprotoConfig,
   channelId: string

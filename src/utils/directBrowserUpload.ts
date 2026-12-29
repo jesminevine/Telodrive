@@ -28,10 +28,41 @@ export type DirectBrowserUploadResult = {
   sha256: string;
 };
 
+export type BrowserAuthPlatform = 'web' | 'android' | 'windows';
+
 type UploaderApi = {
   directBrowserUploadChunk?: (
     opts: DirectBrowserUploadOptions
   ) => Promise<DirectBrowserUploadResult>;
+  startBrowserQrLogin?: (opts: {
+    apiId: number;
+    apiHash: string;
+    platform?: BrowserAuthPlatform;
+  }) => Promise<{ flowId: string; loginUrl: string; expiresAt: number }>;
+  pollBrowserQrLogin?: (
+    flowId: string
+  ) => Promise<
+    | { status: 'waiting'; loginUrl?: string; expiresAt: number }
+    | { status: 'needs_2fa'; flowId: string }
+    | { status: 'authorized'; sessionString: string }
+  >;
+  startBrowserPhoneLogin?: (opts: {
+    apiId: number;
+    apiHash: string;
+    phoneNumber: string;
+    platform?: BrowserAuthPlatform;
+  }) => Promise<{ flowId: string; phoneNumber: string; expiresAt: number }>;
+  verifyBrowserPhoneCode?: (opts: {
+    flowId: string;
+    code: string;
+  }) => Promise<
+    | { status: 'authorized'; sessionString: string }
+    | { status: 'needs_2fa'; flowId: string }
+  >;
+  verifyBrowser2FA?: (opts: {
+    flowId: string;
+    password: string;
+  }) => Promise<{ status: 'authorized'; sessionString: string }>;
 };
 
 let scriptPromise: Promise<UploaderApi> | null = null;
@@ -75,4 +106,53 @@ export async function directBrowserUploadChunk(
 ): Promise<DirectBrowserUploadResult> {
   const api = await loadUploaderScript();
   return api.directBrowserUploadChunk!(opts);
+}
+
+export async function startBrowserQrLogin(opts: {
+  apiId: number;
+  apiHash: string;
+  platform?: BrowserAuthPlatform;
+}) {
+  const api = await loadUploaderScript();
+  if (!api.startBrowserQrLogin) {
+    throw new Error('Browser QR login is unavailable in loaded uploader bundle.');
+  }
+  return api.startBrowserQrLogin(opts);
+}
+
+export async function pollBrowserQrLogin(flowId: string) {
+  const api = await loadUploaderScript();
+  if (!api.pollBrowserQrLogin) {
+    throw new Error('Browser QR login poll is unavailable in loaded uploader bundle.');
+  }
+  return api.pollBrowserQrLogin(flowId);
+}
+
+export async function startBrowserPhoneLogin(opts: {
+  apiId: number;
+  apiHash: string;
+  phoneNumber: string;
+  platform?: BrowserAuthPlatform;
+}) {
+  const api = await loadUploaderScript();
+  if (!api.startBrowserPhoneLogin) {
+    throw new Error('Browser phone login is unavailable in loaded uploader bundle.');
+  }
+  return api.startBrowserPhoneLogin(opts);
+}
+
+export async function verifyBrowserPhoneCode(opts: { flowId: string; code: string }) {
+  const api = await loadUploaderScript();
+  if (!api.verifyBrowserPhoneCode) {
+    throw new Error('Browser phone verify is unavailable in loaded uploader bundle.');
+  }
+  return api.verifyBrowserPhoneCode(opts);
+}
+
+export async function verifyBrowser2FA(opts: { flowId: string; password: string }) {
+  const api = await loadUploaderScript();
+  if (!api.verifyBrowser2FA) {
+    throw new Error('Browser 2FA verify is unavailable in loaded uploader bundle.');
+  }
+  return api.verifyBrowser2FA(opts);
 }

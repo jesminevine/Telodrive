@@ -28,9 +28,12 @@ import {
   inspectExistingChannelsWithSession,
   pollQrAuthFlow,
   recoverFilesFromChannel,
+  finalizeClientSession,
+  logoutTelegramSession,
   resolveChannelWithSession,
   startPhoneAuthFlow,
   startQrAuthFlow,
+  type TelegramClientPlatform,
   uploadChunkViaMtproto,
   verifyPhoneAuthCode,
   verifyTwoFactorPassword,
@@ -933,7 +936,7 @@ async function startServer(): Promise<void> {
       res.setHeader('Access-Control-Allow-Origin', '*');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-TeloDrive-Platform');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -1085,10 +1088,44 @@ async function startServer(): Promise<void> {
     res.json({ token, source: getPasswordSource() });
   });
 
-  app.post('/api/auth/logout', requireAuth, (_req, res) => {
-    // Log out only the requesting device by letting it clear its own session token.
-    // Do not bump the global sessionEpoch or wipe disk.mtproto so other devices stay on their accounts.
-    res.json({ ok: true });
+  function getRequestPlatform(req: Request): TelegramClientPlatform {
+    const raw = String(req.headers['x-telodrive-platform'] || '').trim().toLowerCase();
+    if (raw === 'android' || raw === 'windows' || raw === 'web') return raw;
+    return 'web';
+  }
+
+  app.post('/api/auth/logout', requireAuth, async (_req, res) => {
+    const accountId = getRequestAccountId();
+    const tg = getRawTelegramConfig(accountId || undefined);
+    let telegramTerminated = false;
+
+    if (tg.mtproto?.sessionString && tg.mtproto.apiId && tg.mtproto.apiHash) {
+      telegramTerminated = await logoutTelegramSession(tg.mtproto);
+      // Remove the terminated sessionString from disk so stale dead sessions aren't reused.
+      try {
+        const disk = readJson<StoredTelegramConfig>(TG_PATH, {});
+        const saved = { ...(disk.savedAccounts || {}) };
+        if (accountId && saved[accountId]) {
+          delete saved[accountId];
+        }
+        const activeId = disk.mtproto?.account?.id ? String(disk.mtproto.account.id) : '';
+        const shouldClearActive =
+          Boolean(disk.mtproto?.sessionString) &&
+          disk.mtproto?.sessionString === tg.mtproto.sessionString &&
+          (!accountId || !activeId || activeId === accountId);
+        writeJsonAtomic(TG_PATH, {
+          ...disk,
+          savedAccounts: saved,
+          mtproto: shouldClearActive
+            ? { ...disk.mtproto, sessionString: undefined }
+            : disk.mtproto,
+        });
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+
+    res.json({ ok: true, telegramTerminated });
   });
 
   app.post('/api/auth/change-password', requireAuth, (req, res) => {
@@ -1421,6 +1458,58 @@ async function startServer(): Promise<void> {
     });
   }
 
+  // Returns public Telegram client apiId/apiHash so the browser/app can perform
+  // QR/phone login directly from the user's own IP (so Telegram shows the user's
+  // real country/city instead of the backend server's region like Singapore).
+  app.get('/api/auth/telegram/client-config', (_req, res) => {
+    const cfg = getRawTelegramConfig();
+    if (!cfg.mtproto?.apiId || !cfg.mtproto?.apiHash) {
+      res.json({ enabled: false });
+      return;
+    }
+    res.json({
+      enabled: true,
+      apiId: cfg.mtproto.apiId,
+      apiHash: cfg.mtproto.apiHash,
+    });
+  });
+
+  // Finalizes a Telegram session that was created directly in the user's browser/app.
+  app.post('/api/auth/telegram/complete-client-login', async (req, res) => {
+    if (isRememberCloudOnlyActive()) {
+      res.status(403).json({
+        error: 'Cloud password only mode is enabled. Sign in with your cloud password.',
+      });
+      return;
+    }
+    if (!checkAuthRateLimit(req)) {
+      res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes.' });
+      return;
+    }
+    const cfg = getRawTelegramConfig();
+    if (!cfg.mtproto?.apiId || !cfg.mtproto?.apiHash) {
+      res.status(400).json({ error: 'Telegram API credentials are not configured on this server.' });
+      return;
+    }
+    const sessionString = typeof req.body?.sessionString === 'string' ? req.body.sessionString.trim() : '';
+    if (!sessionString) {
+      res.status(400).json({ error: 'Missing Telegram session string.' });
+      return;
+    }
+    try {
+      const result = await finalizeClientSession(
+        cfg.mtproto.apiId,
+        cfg.mtproto.apiHash,
+        sessionString,
+        DEFAULT_CHANNEL_BASE,
+        getExistingChannelState()
+      );
+      completePublicTelegramLogin(req, res, result);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || 'Could not verify Telegram session.' });
+    }
+  });
+
   app.post('/api/auth/telegram/qr/start', async (req, res) => {
     if (isRememberCloudOnlyActive()) {
       res.status(403).json({
@@ -1438,7 +1527,7 @@ async function startServer(): Promise<void> {
       return;
     }
     try {
-      const started = await startQrAuthFlow(cfg.mtproto.apiId, cfg.mtproto.apiHash);
+      const started = await startQrAuthFlow(cfg.mtproto.apiId, cfg.mtproto.apiHash, getRequestPlatform(req));
       res.json(started);
     } catch (err) {
       res.status(502).json({ error: `Could not start QR login: ${(err as Error).message}` });
@@ -1486,7 +1575,7 @@ async function startServer(): Promise<void> {
     }
     const phone = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
     try {
-      const started = await startPhoneAuthFlow(cfg.mtproto.apiId, cfg.mtproto.apiHash, phone);
+      const started = await startPhoneAuthFlow(cfg.mtproto.apiId, cfg.mtproto.apiHash, phone, getRequestPlatform(req));
       res.json(started);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -1624,7 +1713,7 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const started = await startQrAuthFlow(apiId, apiHash);
+      const started = await startQrAuthFlow(apiId, apiHash, getRequestPlatform(req));
       res.json({ ...started, telegram: getPublicTelegramConfig() });
     } catch (err) {
       res.status(502).json({ error: `Could not start QR login: ${(err as Error).message}` });
@@ -1695,7 +1784,7 @@ async function startServer(): Promise<void> {
 
     const phone = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
     try {
-      const started = await startPhoneAuthFlow(apiId, apiHash, phone);
+      const started = await startPhoneAuthFlow(apiId, apiHash, phone, getRequestPlatform(req));
       res.json({ ...started, telegram: getPublicTelegramConfig() });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });

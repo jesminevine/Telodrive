@@ -655,3 +655,321 @@ export async function directBrowserUploadChunk(opts: {
     throw err;
   }
 }
+
+// --- Direct Browser Telegram Auth (QR / Phone / 2FA) ---
+// Runs the MTProto login handshake directly from the user's browser/device over
+// WSS so Telegram sees the user's real IP & country (e.g. Bangladesh instead of
+// the Railway server's Singapore IP) and labels the session properly
+// (TeloDrive Web / TeloDrive Android / TeloDrive Windows).
+
+export type BrowserAuthPlatform = 'web' | 'android' | 'windows';
+
+function getBrowserDeviceInfo(platform?: BrowserAuthPlatform) {
+  if (platform === 'android') {
+    return { deviceModel: 'TeloDrive Android', systemVersion: 'Android', appVersion: '1.0.3' };
+  }
+  if (platform === 'windows') {
+    return { deviceModel: 'TeloDrive Windows', systemVersion: 'Windows', appVersion: '1.0.3' };
+  }
+  return { deviceModel: 'TeloDrive Web', systemVersion: 'Web Browser', appVersion: '1.0.3' };
+}
+
+type BrowserPendingFlow = {
+  id: string;
+  mode: 'qr' | 'phone';
+  client: TelegramClientType;
+  apiId: number;
+  apiHash: string;
+  phoneNumber?: string;
+  phoneCodeHash?: string;
+  expiresAt: number;
+  needs2FA?: boolean;
+  inFlight?: boolean;
+};
+
+const browserAuthFlows = new Map<string, BrowserPendingFlow>();
+
+function cleanupBrowserAuthFlows() {
+  const now = Date.now();
+  for (const [id, flow] of browserAuthFlows.entries()) {
+    if (flow.expiresAt < now) {
+      browserAuthFlows.delete(id);
+      void flow.client.disconnect().catch(() => {});
+    }
+  }
+}
+
+function makeBrowserFlowId(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return 'bf_' + Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function createBrowserAuthClient(
+  lib: TelegramLib,
+  apiId: number,
+  apiHash: string,
+  platform?: BrowserAuthPlatform
+): Promise<TelegramClientType> {
+  const deviceInfo = getBrowserDeviceInfo(platform);
+  const client = new lib.TelegramClient(
+    new lib.StringSession(''),
+    Number(apiId),
+    String(apiHash),
+    {
+      connectionRetries: 2,
+      retryDelay: 300,
+      autoReconnect: false,
+      useWSS: true,
+      timeout: 30,
+      networkSocket: FastPromisedWebSockets as never,
+      deviceModel: deviceInfo.deviceModel,
+      systemVersion: deviceInfo.systemVersion,
+      appVersion: deviceInfo.appVersion,
+    }
+  );
+  (client as unknown as { _loopStarted?: boolean })._loopStarted = true;
+  if (typeof (client as unknown as { setLogLevel?: (l: string) => void }).setLogLevel === 'function') {
+    (client as unknown as { setLogLevel: (l: string) => void }).setLogLevel('error');
+  }
+  await withTimeout(client.connect(), 15000, 'Direct Telegram WSS auth connect');
+  return client;
+}
+
+export async function startBrowserQrLogin(opts: {
+  apiId: number;
+  apiHash: string;
+  platform?: BrowserAuthPlatform;
+}): Promise<{ flowId: string; loginUrl: string; expiresAt: number }> {
+  cleanupBrowserAuthFlows();
+  const lib = await loadTelegram();
+  const client = await createBrowserAuthClient(lib, opts.apiId, opts.apiHash, opts.platform);
+  try {
+    const tokenResult = await withTimeout(
+      client.invoke(
+        new lib.Api.auth.ExportLoginToken({
+          apiId: Number(opts.apiId),
+          apiHash: String(opts.apiHash),
+          exceptIds: [],
+        })
+      ),
+      15000,
+      'ExportLoginToken'
+    );
+    if (!(tokenResult instanceof lib.Api.auth.LoginToken)) {
+      throw new Error('Unexpected Telegram QR response.');
+    }
+    const loginUrl = `tg://login?token=${toBase64Url(tokenResult.token)}`;
+    const flowId = makeBrowserFlowId();
+    const expiresAt = Date.now() + 5 * 60 * 1000;
+    browserAuthFlows.set(flowId, {
+      id: flowId,
+      mode: 'qr',
+      client,
+      apiId: Number(opts.apiId),
+      apiHash: String(opts.apiHash),
+      expiresAt,
+    });
+    return { flowId, loginUrl, expiresAt };
+  } catch (err) {
+    await client.disconnect().catch(() => {});
+    throw err;
+  }
+}
+
+export async function pollBrowserQrLogin(flowId: string): Promise<
+  | { status: 'waiting'; loginUrl?: string; expiresAt: number }
+  | { status: 'needs_2fa'; flowId: string }
+  | { status: 'authorized'; sessionString: string }
+> {
+  cleanupBrowserAuthFlows();
+  const flow = browserAuthFlows.get(flowId);
+  if (!flow || flow.mode !== 'qr') {
+    throw new Error('QR login session expired. Generate a new QR code to try again.');
+  }
+  if (flow.needs2FA) {
+    return { status: 'needs_2fa', flowId };
+  }
+  if (flow.inFlight) {
+    return { status: 'waiting', expiresAt: flow.expiresAt };
+  }
+
+  const lib = await loadTelegram();
+  flow.inFlight = true;
+  try {
+    let result = await flow.client.invoke(
+      new lib.Api.auth.ExportLoginToken({
+        apiId: flow.apiId,
+        apiHash: flow.apiHash,
+        exceptIds: [],
+      })
+    );
+
+    if (result instanceof lib.Api.auth.LoginTokenMigrateTo) {
+      // Ensure we switch DC using Telegram's Web hostname so WSS TLS passes.
+      const dcHost = resolveWebDcHost(result.dcId, '');
+      if (dcHost) {
+        await (flow.client as unknown as { _switchDC: (dcId: number) => Promise<void> })._switchDC(
+          result.dcId
+        );
+      }
+      result = await flow.client.invoke(
+        new lib.Api.auth.ImportLoginToken({ token: result.token })
+      );
+    }
+
+    if (result instanceof lib.Api.auth.LoginTokenSuccess) {
+      const sessionString = String(flow.client.session.save());
+      browserAuthFlows.delete(flowId);
+      await flow.client.disconnect().catch(() => {});
+      return { status: 'authorized', sessionString };
+    }
+
+    if (result instanceof lib.Api.auth.LoginToken) {
+      return {
+        status: 'waiting',
+        loginUrl: `tg://login?token=${toBase64Url(result.token)}`,
+        expiresAt: flow.expiresAt,
+      };
+    }
+
+    return { status: 'waiting', expiresAt: flow.expiresAt };
+  } catch (err) {
+    const msg = String((err as { errorMessage?: string; message?: string })?.errorMessage || (err as Error)?.message || '');
+    if (msg.includes('SESSION_PASSWORD_NEEDED')) {
+      flow.needs2FA = true;
+      return { status: 'needs_2fa', flowId };
+    }
+    throw err;
+  } finally {
+    flow.inFlight = false;
+  }
+}
+
+export async function startBrowserPhoneLogin(opts: {
+  apiId: number;
+  apiHash: string;
+  phoneNumber: string;
+  platform?: BrowserAuthPlatform;
+}): Promise<{ flowId: string; phoneNumber: string; expiresAt: number }> {
+  cleanupBrowserAuthFlows();
+  const lib = await loadTelegram();
+  const cleanPhone = opts.phoneNumber.replace(/[^\d+]/g, '').trim();
+  const client = await createBrowserAuthClient(lib, opts.apiId, opts.apiHash, opts.platform);
+  try {
+    const sent = await withTimeout(
+      client.invoke(
+        new lib.Api.auth.SendCode({
+          phoneNumber: cleanPhone,
+          apiId: Number(opts.apiId),
+          apiHash: String(opts.apiHash),
+          settings: new lib.Api.CodeSettings({}),
+        })
+      ),
+      15000,
+      'SendCode'
+    );
+    const phoneCodeHash = (sent as { phoneCodeHash?: string }).phoneCodeHash || '';
+    if (!phoneCodeHash) {
+      throw new Error('Telegram did not return a verification hash.');
+    }
+    const flowId = makeBrowserFlowId();
+    const expiresAt = Date.now() + 5 * 60 * 1000;
+    browserAuthFlows.set(flowId, {
+      id: flowId,
+      mode: 'phone',
+      client,
+      apiId: Number(opts.apiId),
+      apiHash: String(opts.apiHash),
+      phoneNumber: cleanPhone,
+      phoneCodeHash,
+      expiresAt,
+    });
+    return { flowId, phoneNumber: cleanPhone, expiresAt };
+  } catch (err) {
+    await client.disconnect().catch(() => {});
+    throw err;
+  }
+}
+
+export async function verifyBrowserPhoneCode(opts: {
+  flowId: string;
+  code: string;
+}): Promise<{ status: 'authorized'; sessionString: string } | { status: 'needs_2fa'; flowId: string }> {
+  cleanupBrowserAuthFlows();
+  const flow = browserAuthFlows.get(opts.flowId);
+  if (!flow || flow.mode !== 'phone' || !flow.phoneNumber || !flow.phoneCodeHash) {
+    throw new Error('Verification session expired. Request a new code to try again.');
+  }
+  const lib = await loadTelegram();
+  try {
+    await flow.client.invoke(
+      new lib.Api.auth.SignIn({
+        phoneNumber: flow.phoneNumber,
+        phoneCodeHash: flow.phoneCodeHash,
+        phoneCode: opts.code.trim(),
+      })
+    );
+    const sessionString = String(flow.client.session.save());
+    browserAuthFlows.delete(opts.flowId);
+    await flow.client.disconnect().catch(() => {});
+    return { status: 'authorized', sessionString };
+  } catch (err) {
+    const msg = String((err as { errorMessage?: string; message?: string })?.errorMessage || (err as Error)?.message || '');
+    if (msg.includes('SESSION_PASSWORD_NEEDED')) {
+      flow.needs2FA = true;
+      return { status: 'needs_2fa', flowId: opts.flowId };
+    }
+    throw err;
+  }
+}
+
+export async function verifyBrowser2FA(opts: {
+  flowId: string;
+  password: string;
+}): Promise<{ status: 'authorized'; sessionString: string }> {
+  cleanupBrowserAuthFlows();
+  const flow = browserAuthFlows.get(opts.flowId);
+  if (!flow) {
+    throw new Error('Login session expired. Start sign-in again.');
+  }
+  const client = flow.client as unknown as {
+    signInWithPassword: (
+      creds: { apiId: number; apiHash: string },
+      params: { password: () => Promise<string>; onError: (err: Error) => void }
+    ) => Promise<unknown>;
+    session: { save: () => unknown };
+    disconnect: () => Promise<void>;
+  };
+  let lastErr: Error | null = null;
+  await client.signInWithPassword(
+    { apiId: flow.apiId, apiHash: flow.apiHash },
+    {
+      password: async () => opts.password,
+      onError: (err: Error) => {
+        lastErr = err;
+      },
+    }
+  );
+  if (lastErr) throw lastErr;
+  const sessionString = String(client.session.save());
+  browserAuthFlows.delete(opts.flowId);
+  await client.disconnect().catch(() => {});
+  return { status: 'authorized', sessionString };
+}
+
+export function isBrowserAuthFlow(flowId: string): boolean {
+  return flowId.startsWith('bf_') && browserAuthFlows.has(flowId);
+}

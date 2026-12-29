@@ -149,6 +149,12 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   if (sessionToken) {
     headers.set('Authorization', `Bearer ${sessionToken}`);
   }
+  if (!headers.has('X-TeloDrive-Platform')) {
+    headers.set(
+      'X-TeloDrive-Platform',
+      isDesktopApp() ? 'windows' : isNativeApp() ? 'android' : 'web'
+    );
+  }
   if (init?.body && !(init.body instanceof Blob) && !(init.body instanceof ArrayBuffer) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -259,13 +265,89 @@ export const api = {
     return res;
   },
 
-  startAuthTelegramQr: () =>
-    apiFetch<{ flowId: string; qrDataUrl: string; loginUrl: string; expiresAt: number }>(
-      '/api/auth/telegram/qr/start',
-      { method: 'POST' }
+  getTelegramClientConfig: () =>
+    apiFetch<{ enabled: boolean; apiId?: number; apiHash?: string }>(
+      '/api/auth/telegram/client-config'
     ),
 
+  completeClientTelegramLogin: async (sessionString: string) => {
+    const res = await apiFetch<{
+      status: 'authorized';
+      token: string;
+      source: 'env' | 'claimed';
+      isNewAccount?: boolean;
+      needsChannelChoice?: boolean;
+      channelCheck?: TelegramChannelCheckResult;
+      account: TelegramAccountSummary;
+      telegram: TelegramPublicConfig;
+    }>('/api/auth/telegram/complete-client-login', {
+      method: 'POST',
+      body: JSON.stringify({ sessionString }),
+    });
+    setSessionToken(res.token);
+    addDeviceAccountId(res.account?.id);
+    return res;
+  },
+
+  startAuthTelegramQr: async () => {
+    const platform: 'web' | 'android' | 'windows' = isDesktopApp()
+      ? 'windows'
+      : isNativeApp()
+      ? 'android'
+      : 'web';
+    try {
+      const cfg = await api.getTelegramClientConfig();
+      if (cfg.enabled && cfg.apiId && cfg.apiHash) {
+        const [{ startBrowserQrLogin }, QRCode] = await Promise.all([
+          import('../utils/directBrowserUpload'),
+          import('qrcode'),
+        ]);
+        const started = await startBrowserQrLogin({
+          apiId: cfg.apiId,
+          apiHash: cfg.apiHash,
+          platform,
+        });
+        const qrDataUrl = await QRCode.toDataURL(started.loginUrl, {
+          width: 260,
+          margin: 1,
+          color: { dark: '#0f172a', light: '#ffffff' },
+        });
+        return {
+          flowId: started.flowId,
+          qrDataUrl,
+          loginUrl: started.loginUrl,
+          expiresAt: started.expiresAt,
+        };
+      }
+    } catch (err) {
+      console.warn('Direct browser QR login failed, falling back to server login:', err);
+    }
+    return apiFetch<{ flowId: string; qrDataUrl: string; loginUrl: string; expiresAt: number }>(
+      '/api/auth/telegram/qr/start',
+      { method: 'POST' }
+    );
+  },
+
   pollAuthTelegramQr: async (flowId: string) => {
+    if (flowId.startsWith('bf_')) {
+      const { pollBrowserQrLogin } = await import('../utils/directBrowserUpload');
+      const polled = await pollBrowserQrLogin(flowId);
+      if (polled.status === 'authorized') {
+        return api.completeClientTelegramLogin(polled.sessionString);
+      }
+      if (polled.status === 'waiting' && polled.loginUrl) {
+        const QRCode = await import('qrcode');
+        const qrDataUrl = await QRCode.toDataURL(polled.loginUrl, {
+          width: 260,
+          margin: 1,
+          color: { dark: '#0f172a', light: '#ffffff' },
+        });
+        return { status: 'waiting' as const, qrDataUrl, expiresAt: polled.expiresAt };
+      }
+      return polled as
+        | { status: 'waiting'; qrDataUrl?: string; expiresAt: number }
+        | { status: 'needs_2fa'; flowId: string };
+    }
     const res = await apiFetch<
       | { status: 'waiting'; qrDataUrl?: string; expiresAt: number }
       | { status: 'needs_2fa'; flowId: string }
@@ -287,16 +369,44 @@ export const api = {
     return res;
   },
 
-  sendAuthTelegramPhoneCode: (phoneNumber: string) =>
-    apiFetch<{ flowId: string; phoneNumber: string; expiresAt: number }>(
+  sendAuthTelegramPhoneCode: async (phoneNumber: string) => {
+    const platform: 'web' | 'android' | 'windows' = isDesktopApp()
+      ? 'windows'
+      : isNativeApp()
+      ? 'android'
+      : 'web';
+    try {
+      const cfg = await api.getTelegramClientConfig();
+      if (cfg.enabled && cfg.apiId && cfg.apiHash) {
+        const { startBrowserPhoneLogin } = await import('../utils/directBrowserUpload');
+        return await startBrowserPhoneLogin({
+          apiId: cfg.apiId,
+          apiHash: cfg.apiHash,
+          phoneNumber,
+          platform,
+        });
+      }
+    } catch (err) {
+      console.warn('Direct browser phone login failed, falling back to server login:', err);
+    }
+    return apiFetch<{ flowId: string; phoneNumber: string; expiresAt: number }>(
       '/api/auth/telegram/phone/send-code',
       {
         method: 'POST',
         body: JSON.stringify({ phoneNumber }),
       }
-    ),
+    );
+  },
 
   verifyAuthTelegramPhoneCode: async (flowId: string, code: string) => {
+    if (flowId.startsWith('bf_')) {
+      const { verifyBrowserPhoneCode } = await import('../utils/directBrowserUpload');
+      const verified = await verifyBrowserPhoneCode({ flowId, code });
+      if (verified.status === 'authorized') {
+        return api.completeClientTelegramLogin(verified.sessionString);
+      }
+      return verified;
+    }
     const res = await apiFetch<
       | { status: 'needs_2fa'; flowId: string }
       | {
@@ -321,6 +431,11 @@ export const api = {
   },
 
   verifyAuthTelegram2FA: async (flowId: string, password: string) => {
+    if (flowId.startsWith('bf_')) {
+      const { verifyBrowser2FA } = await import('../utils/directBrowserUpload');
+      const verified = await verifyBrowser2FA({ flowId, password });
+      return api.completeClientTelegramLogin(verified.sessionString);
+    }
     const res = await apiFetch<{
       status: 'authorized';
       token: string;
