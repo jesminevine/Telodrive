@@ -96,8 +96,8 @@ export const UploadQueueDrawer: React.FC<UploadQueueDrawerProps> = ({
                   : task.status === 'cancelled'
                     ? 'Cancelled'
                     : task.status === 'completed'
-                      ? `${formatBytes(task.size)} · ${task.totalChunks} ${task.totalChunks === 1 ? 'chunk' : 'chunks'}`
-                      : `Chunk ${Math.min(task.currentChunk, task.totalChunks)}/${task.totalChunks} · ${formatBytes(task.uploadedBytes)} / ${formatBytes(task.size)}${task.speedBytesPerSec > 0 ? ` · ${formatBytes(task.speedBytesPerSec)}/s` : ''}`}
+                      ? `${formatBytes(task.size)} · ${task.totalChunks} ${task.totalChunks === 1 ? 'chunk' : 'chunks'}${task.transport ? ` · ${task.transport === 'direct' ? 'Direct' : 'Relay'}` : ''}`
+                      : `Chunk ${Math.min(task.currentChunk, task.totalChunks)}/${task.totalChunks} · ${formatBytes(task.uploadedBytes)} / ${formatBytes(task.size)}${task.speedBytesPerSec > 0 ? ` · ${formatBytes(task.speedBytesPerSec)}/s` : ''}${task.transport ? ` · ${task.transport === 'direct' ? 'Direct' : 'Relay'}` : ''}`}
               </p>
             </li>
           ))}

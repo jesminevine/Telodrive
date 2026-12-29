@@ -621,6 +621,12 @@ export default function App() {
 
       const useDirectDesktop = Boolean(directSession && desktopBridge?.directUploadChunk && localFilePath);
       const useDirectBrowser = Boolean(!useDirectDesktop && directSession);
+      const setTransport = (transport: 'direct' | 'relay') => {
+        setUploadTasks((prev) =>
+          prev.map((t) => (t.id === taskId ? { ...t, transport } : t))
+        );
+      };
+      setTransport(useDirectDesktop || useDirectBrowser ? 'direct' : 'relay');
       const unsubscribeDirect =
         useDirectDesktop && desktopBridge?.onDirectUploadProgress
           ? desktopBridge.onDirectUploadProgress((payload) => {
@@ -803,6 +809,7 @@ export default function App() {
           }
 
           if (relayStartChunk !== null) {
+            setTransport('relay');
             await runRelayPipeline(relayStartChunk);
           }
         }

@@ -14,7 +14,7 @@ if (typeof globalThis !== 'undefined' && !g.Buffer) {
 const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
 const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
 const NUM_CONNECTIONS = 4; // 4 independent WSS MTProto sockets (stable in browsers)
-const IN_FLIGHT_PER_CONNECTION = 8; // 32 total 512 KB parts continuously in flight (16 MB)
+const IN_FLIGHT_PER_CONNECTION = 16; // 64 total 512 KB parts continuously in flight (32 MB)
 // Note: uploads are latency-bound per part on Telegram MTProto; 128 in-flight
 // parts recreates the fast throughput of the earlier multi-chunk mode while
 // still uploading chunks in order (chunk 1, 2, 3 ... sequentially).

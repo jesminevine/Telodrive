@@ -146,6 +146,7 @@ export interface UploadTask {
   uploadedBytes: number;
   speedBytesPerSec: number;
   status: 'queued' | 'uploading' | 'completed' | 'error' | 'cancelled';
+  transport?: 'direct' | 'relay';
   error?: string;
   fileId?: string;
 }
