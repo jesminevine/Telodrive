@@ -609,7 +609,7 @@ export default function App() {
         channelAccessHash?: string | null;
         encryptUploads?: boolean;
       } | null = null;
-      if (init.storageBackend === 'telegram_mtproto') {
+      if (init.storageBackend === 'telegram_mtproto' && desktopBridge?.directUploadChunk) {
         try {
           const ds = await api.getDirectSession();
           if (ds.enabled && !ds.encryptUploads && ds.apiId && ds.apiHash && ds.sessionString && ds.channelId) {
@@ -620,14 +620,15 @@ export default function App() {
         }
       }
 
+      // Use direct desktop only when the desktop app has a local file path;
+      // browser direct uploads were removed. Everything below runs via relay.
       const useDirectDesktop = Boolean(directSession && desktopBridge?.directUploadChunk && localFilePath);
-      const useDirectBrowser = Boolean(!useDirectDesktop && directSession);
       const setTransport = (transport: 'direct' | 'relay') => {
         setUploadTasks((prev) =>
           prev.map((t) => (t.id === taskId ? { ...t, transport } : t))
         );
       };
-      setTransport(useDirectDesktop || useDirectBrowser ? 'direct' : 'relay');
+      setTransport(useDirectDesktop ? 'direct' : 'relay');
       const unsubscribeDirect =
         useDirectDesktop && desktopBridge?.onDirectUploadProgress
           ? desktopBridge.onDirectUploadProgress((payload) => {
@@ -638,13 +639,44 @@ export default function App() {
           : null;
 
       try {
-        // Relay pipeline: upload chunk data to the server in parallel (fast),
-        // then commit the chunks in ascending order so they are sent to
-        // Telegram in order (chunk 1, 2, 3 ...).
+        // Relay pipeline: upload chunk data to the server in parallel, and
+        // commit chunks to Telegram as soon as the previous chunk's commit
+        // finishes. Data upload and Telegram commit overlap, so the network is
+        // never idle during the (slower) Telegram upload phase.
         const runRelayPipeline = async (startChunk: number) => {
           if (startChunk >= init.totalChunks) return;
-          // Keep relay chunk concurrency conservative so Render Free (512 MB RAM) never OOMs.
-          const DATA_CONCURRENCY = 2;
+          const DATA_CONCURRENCY = 4;
+
+          // Track which chunks are fully uploaded to the server.
+          const uploadedChunks = new Set<number>();
+          let pipelineError: unknown = null;
+          const waiters = new Map<number, Array<() => void>>();
+          const markUploaded = (c: number) => {
+            uploadedChunks.add(c);
+            const list = waiters.get(c);
+            if (list) {
+              waiters.delete(c);
+              for (const fn of list) fn();
+            }
+          };
+          const waitForUploaded = (c: number) =>
+            new Promise<void>((resolve, reject) => {
+              if (uploadedChunks.has(c)) {
+                resolve();
+                return;
+              }
+              if (pipelineError) {
+                reject(pipelineError);
+                return;
+              }
+              const list = waiters.get(c) || [];
+              list.push(() => {
+                if (pipelineError) reject(pipelineError);
+                else resolve();
+              });
+              waiters.set(c, list);
+            });
+
           let nextDataChunk = startChunk;
           const dataWorkers = Array.from(
             { length: Math.min(DATA_CONCURRENCY, init.totalChunks - startChunk) },
@@ -670,21 +702,47 @@ export default function App() {
                 );
                 bytesByChunk.set(c, cSlice.size);
                 emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
+                markUploaded(c);
               }
             }
           );
-          await Promise.all(dataWorkers);
-          // Commit chunks sequentially in order (this triggers server -> Telegram upload)
-          for (let c = startChunk; c < init.totalChunks; c += 1) {
-            if (controller.signal.aborted) {
-              throw new DOMException('Cancelled', 'AbortError');
+
+          // Commit chunks as soon as they are uploaded (pipelined). Commits run
+          // up to 2 at a time to keep the Telegram upload link saturated; the
+          // final file order is still chunk-index based (see /complete).
+          const COMMIT_CONCURRENCY = 2;
+          let nextCommitChunk = startChunk;
+          const commitWorkers = Array.from(
+            { length: Math.min(COMMIT_CONCURRENCY, init.totalChunks - startChunk) },
+            async () => {
+              while (nextCommitChunk < init.totalChunks) {
+                if (controller.signal.aborted) {
+                  throw new DOMException('Cancelled', 'AbortError');
+                }
+                const c = nextCommitChunk;
+                nextCommitChunk += 1;
+                await waitForUploaded(c);
+                await api.commitChunk(init.uploadId, c, controller.signal);
+                completedChunks += 1;
+                emitProgress(
+                  Math.min(init.totalChunks, completedChunks),
+                  completedChunks < init.totalChunks
+                );
+              }
             }
-            await api.commitChunk(init.uploadId, c, controller.signal);
-            completedChunks += 1;
-            emitProgress(
-              Math.min(init.totalChunks, completedChunks),
-              completedChunks < init.totalChunks
-            );
+          );
+          const commitLoop = Promise.all(commitWorkers);
+
+          try {
+            await Promise.all([...dataWorkers, commitLoop]);
+          } catch (err) {
+            // Make sure a failed data worker doesn't leave the commit loop
+            // waiting forever on a chunk that will never arrive.
+            pipelineError = err;
+            for (const list of waiters.values()) {
+              for (const fn of list) fn();
+            }
+            throw err;
           }
         };
 
@@ -731,89 +789,9 @@ export default function App() {
             );
           }
         } else {
-          // Try direct browser WSS uploads first (fast), chunk by chunk in order.
-          // On the first failure switch to the server relay pipeline for the
-          // remaining chunks.
-          let relayStartChunk: number | null = useDirectBrowser && directSession ? null : 0;
-          let fallbackWarned = false;
-
-          if (relayStartChunk === null && directSession) {
-            for (let i = 0; i < init.totalChunks; i += 1) {
-              if (controller.signal.aborted) {
-                throw new DOMException('Cancelled', 'AbortError');
-              }
-              const start = i * init.chunkSize;
-              const end = Math.min(file.size, start + init.chunkSize);
-              const blobSlice = file.slice(start, end);
-              setUploadTasks((prev) =>
-                prev.map((t) =>
-                  t.id === taskId
-                    ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) }
-                    : t
-                )
-              );
-              try {
-                const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
-                const directRes = await directBrowserUploadChunk({
-                  apiId: directSession.apiId!,
-                  apiHash: directSession.apiHash!,
-                  sessionString: directSession.sessionString!,
-                  channelId: directSession.channelId!,
-                  channelAccessHash: directSession.channelAccessHash || undefined,
-                  fileName: file.name,
-                  chunkIndex: i,
-                  totalChunks: init.totalChunks,
-                  blob: blobSlice,
-                  onProgress: (chunkBytesDone) => {
-                    bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
-                    emitProgress(Math.min(init.totalChunks, completedChunks + 1), true);
-                  },
-                });
-                // Chunk is already stored in Telegram! Retry metadata registration separately so we never re-upload.
-                let regErr: unknown = null;
-                for (let attempt = 0; attempt < 3; attempt += 1) {
-                  try {
-                    await api.registerUploadedChunk(init.uploadId, i, {
-                      size: directRes.size,
-                      sha256: directRes.sha256,
-                      telegramMessageId: directRes.telegramMessageId,
-                      encrypted: false,
-                    });
-                    regErr = null;
-                    break;
-                  } catch (e) {
-                    regErr = e;
-                    if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
-                  }
-                }
-                if (regErr) throw regErr;
-                bytesByChunk.set(i, blobSlice.size);
-                completedChunks += 1;
-                emitProgress(
-                  Math.min(init.totalChunks, completedChunks),
-                  completedChunks < init.totalChunks
-                );
-              } catch (directErr) {
-                console.warn('Direct browser WSS upload failed, switching to server relay:', directErr);
-                if (!fallbackWarned) {
-                  fallbackWarned = true;
-                  const directErrMsg =
-                    directErr instanceof Error ? directErr.message : String(directErr || 'unknown error');
-                  notify(
-                    `Direct Telegram upload failed (${directErrMsg.slice(0, 80)}) - using server relay instead.`,
-                    'error'
-                  );
-                }
-                relayStartChunk = i;
-                break;
-              }
-            }
-          }
-
-          if (relayStartChunk !== null) {
-            setTransport('relay');
-            await runRelayPipeline(relayStartChunk);
-          }
+          // Server relay pipeline (fast path): upload chunk data to the server
+          // with high concurrency, then commit chunks in order to Telegram.
+          await runRelayPipeline(0);
         }
       } finally {
         unsubscribeDirect?.();

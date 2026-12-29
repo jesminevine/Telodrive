@@ -933,7 +933,7 @@ export async function uploadChunkViaMtproto(
       file: customFile,
       forceDocument: encrypted || totalChunks > 1,
       caption,
-      workers: 16,
+      workers: 32,
     });
     return { messageId: sent.id };
   } catch (err) {

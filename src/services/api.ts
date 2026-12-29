@@ -511,7 +511,7 @@ export const api = {
     onPartProgress?: (bytesDone: number) => void
   ) => {
     const SUB_PART_BYTES = 16 * 1024 * 1024; // 16 MB max per HTTP request
-    const CONCURRENCY = 2; // 2 sub-parts in parallel per chunk (keeps Render Free within RAM limits)
+    const CONCURRENCY = 4; // 4 sub-parts in parallel per chunk
     const totalParts = Math.max(1, Math.ceil(data.size / SUB_PART_BYTES));
     let chunkBytesDone = 0;
 

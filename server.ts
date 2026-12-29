@@ -486,7 +486,11 @@ function getRawTelegramConfig(overrideAccountId?: string): StoredTelegramConfig 
       }
     : disk.mtproto || {};
   return {
-    chunkSizeBytes: disk.chunkSizeBytes || DEFAULT_CHUNK_BYTES,
+    // Clamp stored value: older installs may have 512 MB saved, which is over
+    // the MTProto-safe limit and makes the relay pipeline chunk-unfriendly.
+    chunkSizeBytes: disk.chunkSizeBytes
+      ? Math.min(MAX_MTPROTO_CHUNK_BYTES, Math.max(256 * 1024, Math.floor(disk.chunkSizeBytes)))
+      : DEFAULT_CHUNK_BYTES,
     encryptUploads: Boolean(disk.encryptUploads),
     primaryAccountId: disk.primaryAccountId,
     savedAccounts: disk.savedAccounts,
@@ -2391,16 +2395,6 @@ async function startServer(): Promise<void> {
     const startByte = index * upload.chunkSize;
     const endByte = startByte + rawSize - 1;
 
-    // Stream SHA-256 without loading the full chunk into RAM
-    const hash = crypto.createHash('sha256');
-    await new Promise<void>((resolve, reject) => {
-      const rs = fs.createReadStream(targetPath);
-      rs.on('data', (d) => hash.update(d));
-      rs.on('end', () => resolve());
-      rs.on('error', reject);
-    });
-    const sha256 = hash.digest('hex').slice(0, 16);
-
     const tg = getRawTelegramConfig();
     const shouldEncrypt = Boolean(tg.encryptUploads);
     let uploadPath = targetPath;
@@ -2414,6 +2408,22 @@ async function startServer(): Promise<void> {
       uploadSize = encBuf.length;
     }
 
+    // Start computing the SHA-256 checksum in parallel with the Telegram
+    // upload (it's only a display/verify field). Previously this blocked the
+    // commit for a full disk read of the chunk before the upload even started.
+    // Started AFTER the encryption rewrite above so it hashes final bytes.
+    const sha256Promise = new Promise<string>((resolve, reject) => {
+      const hash = crypto.createHash('sha256');
+      const rs = fs.createReadStream(targetPath);
+      rs.on('data', (d) => hash.update(d));
+      rs.on('end', () => resolve(hash.digest('hex').slice(0, 16)));
+      rs.on('error', reject);
+    });
+    // Avoid unhandled rejection if the upload path throws first.
+    sha256Promise.catch(() => undefined);
+
+    // Build chunk meta now; sha256 is awaited after the Telegram upload so the
+    // checksum and upload run concurrently.
     const chunkMeta: FileChunk = {
       index,
       startByte,
@@ -2421,7 +2431,7 @@ async function startServer(): Promise<void> {
       size: rawSize,
       backend: 'local_vault',
       localFile,
-      sha256,
+      sha256: '',
       encrypted: shouldEncrypt,
     };
 
@@ -2446,6 +2456,12 @@ async function startServer(): Promise<void> {
         });
         return;
       }
+    }
+
+    try {
+      chunkMeta.sha256 = await sha256Promise;
+    } catch {
+      chunkMeta.sha256 = '';
     }
 
     // Re-load uploads fresh before saving: the snapshot loaded before the long
