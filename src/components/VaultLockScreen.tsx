@@ -678,14 +678,34 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
                           Cannot reach TeloDrive server
                         </p>
                         <p className="leading-relaxed">
-                          Make sure your PC server is running on the same Wi-Fi (default{' '}
-                          <span className="font-mono">http://192.168.0.188:3000</span>) or enter
-                          your server address above.
+                          Make sure your TeloDrive server is running (default{' '}
+                          <span className="font-mono">https://telodrive-backend.onrender.com</span>
+                          ), or enter your server address below.
                         </p>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="url"
+                            value={mobileServerUrl}
+                            onChange={(e) => setMobileServerUrl(e.target.value)}
+                            placeholder="https://your-server.example.com"
+                            className="flex-1 min-w-0 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfiguredServerUrl(mobileServerUrl);
+                              window.location.reload();
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold shrink-0"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Save &amp; retry</span>
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => window.location.reload()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                           <span>Retry connection</span>

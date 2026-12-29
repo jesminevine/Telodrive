@@ -243,5 +243,23 @@ export function resolveApiUrl(path: string): string {
     const base = getConfiguredServerUrl() || DEFAULT_LAN_SERVER_URL;
     return base ? `${base}${path}` : path;
   }
+  // Web browser: if the page is served by the API server itself (same origin,
+  // e.g. `node server.ts` on :3000) keep relative URLs. If it is served from a
+  // static host (Vercel/GitHub Pages) where /api would 404/return index.html,
+  // route to the configured server or the default backend.
+  try {
+    if (typeof window !== 'undefined') {
+      const configured = getConfiguredServerUrl();
+      if (configured) return `${configured}${path}`;
+      const host = window.location?.hostname || '';
+      const isLocalHost = host === 'localhost' || host === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(host);
+      if (!isLocalHost) {
+        // static web host (e.g. vercel.app) — talk to the backend directly
+        return `${DEFAULT_LAN_SERVER_URL}${path}`;
+      }
+    }
+  } catch {
+    // fall through to relative
+  }
   return path;
 }

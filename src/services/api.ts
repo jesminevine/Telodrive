@@ -166,6 +166,13 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     err.status = res.status;
     throw err;
   }
+  // Guard against a static host returning index.html instead of JSON for /api
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      'TeloDrive server is not reachable (got a web page instead of an API response).'
+    );
+  }
   return (await res.json()) as T;
 }
 
