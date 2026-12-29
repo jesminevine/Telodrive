@@ -1,6 +1,6 @@
 {
   "versionName": "1.0.2",
   "versionCode": 31,
-  "sizeBytes": 10200431,
+  "sizeBytes": 10471996,
   "releaseNotes": "TeloDrive v1.0.2 — Web app now falls back to the Railway backend when the local static page has no API."
 }

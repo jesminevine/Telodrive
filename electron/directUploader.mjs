@@ -116,7 +116,7 @@ async function resolvePeer(client, channelId, accessHash) {
  * - Keeps 16 x 512 KB parts continuously in flight (no stop-and-wait batch barrier)
  * - Reads byte ranges directly from disk (no temp file copies)
  */
-export async function directUploadChunk(opts, onProgress) {
+export async function directUploadChunk(opts, onProgress, shouldAbort) {
   const {
     apiId,
     apiHash,
@@ -130,6 +130,14 @@ export async function directUploadChunk(opts, onProgress) {
     startByte,
     chunkSize,
   } = opts;
+
+  const throwIfAborted = () => {
+    if (typeof shouldAbort === 'function' && shouldAbort()) {
+      const err = new Error('Cancelled');
+      err.name = 'AbortError';
+      throw err;
+    }
+  };
 
   if (!filePath || !fs.existsSync(filePath)) {
     throw new Error('Local file path not accessible for direct upload.');
@@ -168,6 +176,7 @@ export async function directUploadChunk(opts, onProgress) {
     const runWorker = async (workerIdx) => {
       const client = clients[workerIdx % clients.length];
       while (true) {
+        throwIfAborted();
         const partIdx = nextPart;
         if (partIdx >= partCount) return;
         nextPart += 1;
@@ -178,6 +187,7 @@ export async function directUploadChunk(opts, onProgress) {
 
         let lastErr = null;
         for (let attempt = 0; attempt < 4; attempt += 1) {
+          throwIfAborted();
           try {
             await client.invoke(
               isLarge
@@ -218,6 +228,9 @@ export async function directUploadChunk(opts, onProgress) {
 
     const totalWorkers = Math.min(NUM_CONNECTIONS * IN_FLIGHT_PER_CONNECTION, partCount);
     await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
+
+    // Never send the Telegram message if the user cancelled mid-chunk.
+    throwIfAborted();
 
     const sha256 = await sha256Promise;
     const inputFile = isLarge

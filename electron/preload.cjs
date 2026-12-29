@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('__TELODRIVE_DESKTOP__', {
     }
   },
   directUploadChunk: (opts) => ipcRenderer.invoke('telodrive:direct-upload-chunk', opts),
+  cancelDirectUpload: (taskId) => ipcRenderer.invoke('telodrive:cancel-direct-upload', taskId),
   onDirectUploadProgress: (callback) => {
     const handler = (_event, payload) => {
       if (typeof callback === 'function') callback(payload);

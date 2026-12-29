@@ -18,6 +18,7 @@ export type DirectBrowserUploadOptions = {
   totalChunks: number;
   blob: Blob;
   onProgress?: (bytesDone: number) => void;
+  signal?: AbortSignal;
 };
 
 export type DirectBrowserUploadResult = {

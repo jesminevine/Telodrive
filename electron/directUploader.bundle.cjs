@@ -1377,7 +1377,7 @@ var require_Helpers = __commonJS({
     exports2.sha256 = sha256;
     exports2.modExp = modExp;
     exports2.getByteArray = getByteArray;
-    exports2.returnBigInt = returnBigInt;
+    exports2.returnBigInt = returnBigInt2;
     exports2.getMinBigInt = getMinBigInt;
     exports2.getRandomInt = getRandomInt;
     exports2.bufferXor = bufferXor;
@@ -1431,7 +1431,7 @@ var require_Helpers = __commonJS({
     var isArrayLike = (x) => x && typeof x.length === "number" && typeof x !== "function" && typeof x !== "string";
     exports2.isArrayLike = isArrayLike;
     function toSignedLittleBuffer(big, number = 8) {
-      const bigNumber = returnBigInt(big);
+      const bigNumber = returnBigInt2(big);
       const byteArray = [];
       for (let i = 0; i < number; i++) {
         byteArray[i] = bigNumber.shiftRight(8 * i).and(255);
@@ -1565,7 +1565,7 @@ var require_Helpers = __commonJS({
       const byteLength = Math.floor((bits + 8 - 1) / 8);
       return readBufferFromBigInt(typeof integer == "number" ? (0, big_integer_1.default)(integer) : integer, byteLength, false, signed);
     }
-    function returnBigInt(num) {
+    function returnBigInt2(num) {
       if (big_integer_1.default.isInstance(num)) {
         return num;
       }
@@ -1582,12 +1582,12 @@ var require_Helpers = __commonJS({
         return big_integer_1.default.zero;
       }
       if (arrayOfBigInts.length == 1) {
-        return returnBigInt(arrayOfBigInts[0]);
+        return returnBigInt2(arrayOfBigInts[0]);
       }
-      let smallest = returnBigInt(arrayOfBigInts[0]);
+      let smallest = returnBigInt2(arrayOfBigInts[0]);
       for (let i = 1; i < arrayOfBigInts.length; i++) {
-        if (returnBigInt(arrayOfBigInts[i]).lesser(smallest)) {
-          smallest = returnBigInt(arrayOfBigInts[i]);
+        if (returnBigInt2(arrayOfBigInts[i]).lesser(smallest)) {
+          smallest = returnBigInt2(arrayOfBigInts[i]);
         }
       }
       return smallest;
@@ -36145,7 +36145,7 @@ var import_sessions = __toESM(require_sessions(), 1);
 var PART_SIZE = 512 * 1024;
 var LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
 var NUM_CONNECTIONS = 4;
-var IN_FLIGHT_PER_CONNECTION = 4;
+var IN_FLIGHT_PER_CONNECTION = 6;
 var poolCache = /* @__PURE__ */ new Map();
 function generateRandomBigInt() {
   return (0, import_Helpers.readBigIntFromBuffer)((0, import_Helpers.generateRandomBytes)(8), true, true);
@@ -36214,24 +36214,35 @@ function readSlice(fd, offset, length) {
     });
   });
 }
-async function resolvePeer(client, channelId) {
+async function resolvePeer(client, channelId, accessHash) {
+  if (accessHash) {
+    try {
+      const cleanId = String(channelId).replace(/^-100/, "");
+      return new import_telegram.Api.InputPeerChannel({
+        channelId: (0, import_Helpers.returnBigInt)(cleanId),
+        accessHash: (0, import_Helpers.returnBigInt)(accessHash)
+      });
+    } catch {
+    }
+  }
   const peer = `-100${String(channelId).replace(/^-100/, "")}`;
   try {
     return await client.getInputEntity(peer);
   } catch {
     try {
-      await client.getDialogs({ limit: 100 });
+      await client.getDialogs({ limit: 50 });
     } catch {
     }
     return client.getInputEntity(peer);
   }
 }
-async function directUploadChunk(opts, onProgress) {
+async function directUploadChunk(opts, onProgress, shouldAbort) {
   const {
     apiId,
     apiHash,
     sessionString,
     channelId,
+    channelAccessHash,
     filePath,
     fileName,
     chunkIndex,
@@ -36239,6 +36250,13 @@ async function directUploadChunk(opts, onProgress) {
     startByte,
     chunkSize
   } = opts;
+  const throwIfAborted = () => {
+    if (typeof shouldAbort === "function" && shouldAbort()) {
+      const err = new Error("Cancelled");
+      err.name = "AbortError";
+      throw err;
+    }
+  };
   if (!filePath || !import_fs.default.existsSync(filePath)) {
     throw new Error("Local file path not accessible for direct upload.");
   }
@@ -36256,7 +36274,7 @@ async function directUploadChunk(opts, onProgress) {
   const caption = totalChunks === 1 ? fileName : `TeloDrive chunk ${chunkIndex + 1}/${totalChunks}: ${fileName}`;
   const sha256Promise = hashFileRange(filePath, actualStart, actualSize);
   const clients = await getClientPool(apiId, apiHash, sessionString);
-  const resolvedPeer = await resolvePeer(clients[0], channelId);
+  const resolvedPeer = await resolvePeer(clients[0], channelId, channelAccessHash);
   const fd = import_fs.default.openSync(filePath, "r");
   let nextPart = 0;
   let bytesUploaded = 0;
@@ -36265,6 +36283,7 @@ async function directUploadChunk(opts, onProgress) {
     const runWorker = async (workerIdx) => {
       const client = clients[workerIdx % clients.length];
       while (true) {
+        throwIfAborted();
         const partIdx = nextPart;
         if (partIdx >= partCount) return;
         nextPart += 1;
@@ -36273,6 +36292,7 @@ async function directUploadChunk(opts, onProgress) {
         const bytes = await readSlice(fd, offset, length);
         let lastErr = null;
         for (let attempt = 0; attempt < 4; attempt += 1) {
+          throwIfAborted();
           try {
             await client.invoke(
               isLarge ? new import_telegram.Api.upload.SaveBigFilePart({
@@ -36309,13 +36329,22 @@ async function directUploadChunk(opts, onProgress) {
     };
     const totalWorkers = Math.min(NUM_CONNECTIONS * IN_FLIGHT_PER_CONNECTION, partCount);
     await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
+    throwIfAborted();
     const sha256 = await sha256Promise;
     const inputFile = isLarge ? new import_telegram.Api.InputFileBig({ id: fileId, parts: partCount, name: partName }) : new import_telegram.Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: "" });
-    const sent = await clients[0].sendFile(resolvedPeer, {
+    const media = new import_telegram.Api.InputMediaUploadedDocument({
       file: inputFile,
-      forceDocument: totalChunks > 1,
-      caption
+      mimeType: "application/octet-stream",
+      attributes: [new import_telegram.Api.DocumentAttributeFilename({ fileName: partName })],
+      forceFile: true
     });
+    const request = new import_telegram.Api.messages.SendMedia({
+      peer: resolvedPeer,
+      media,
+      message: caption
+    });
+    const result = await clients[0].invoke(request);
+    const sent = clients[0]._getResponseMessage(request, result, resolvedPeer);
     return {
       ok: true,
       telegramMessageId: sent.id,

@@ -656,19 +656,39 @@ function getDirectUploader() {
   return directUploaderModule;
 }
 
+// Track active direct uploads by task id so the renderer can cancel them.
+const directUploadCancels = new Map();
+
 ipcMain.handle('telodrive:direct-upload-chunk', async (event, opts) => {
   const { directUploadChunk } = getDirectUploader();
-  return directUploadChunk(opts, (bytesDone) => {
-    try {
-      event.sender.send('telodrive:direct-upload-progress', {
-        taskId: opts.taskId,
-        chunkIndex: opts.chunkIndex,
-        bytesDone,
-      });
-    } catch {
-      // Ignore if window was closed
-    }
-  });
+  const taskKey = String(opts && opts.taskId ? opts.taskId : '');
+  const cancelState = { cancelled: false };
+  if (taskKey) directUploadCancels.set(taskKey, cancelState);
+  try {
+    return await directUploadChunk(
+      opts,
+      (bytesDone) => {
+        try {
+          event.sender.send('telodrive:direct-upload-progress', {
+            taskId: opts.taskId,
+            chunkIndex: opts.chunkIndex,
+            bytesDone,
+          });
+        } catch {
+          // Ignore if window was closed
+        }
+      },
+      () => cancelState.cancelled
+    );
+  } finally {
+    if (taskKey) directUploadCancels.delete(taskKey);
+  }
+});
+
+ipcMain.handle('telodrive:cancel-direct-upload', (_event, taskId) => {
+  const state = directUploadCancels.get(String(taskId || ''));
+  if (state) state.cancelled = true;
+  return { ok: true };
 });
 
 ipcMain.handle('telodrive:install-update', async (_event, url) => {

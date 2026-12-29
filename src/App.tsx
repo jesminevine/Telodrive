@@ -532,6 +532,12 @@ export default function App() {
     };
     setUploadTasks((prev) => [initialTask, ...prev]);
 
+    const ensureNotAborted = () => {
+      if (controller.signal.aborted) {
+        throw new DOMException('Cancelled', 'AbortError');
+      }
+    };
+
     try {
       // On the web (no desktop bridge) the browser uploads each chunk straight
       // to Telegram, so the whole chunk is held in tab memory. Cap it at 64 MB
@@ -642,6 +648,7 @@ export default function App() {
                 onDirectUploadProgress?: (
                   cb: (payload: { taskId: string; chunkIndex: number; bytesDone: number }) => void
                 ) => () => void;
+                cancelDirectUpload?: (taskId: string) => Promise<unknown>;
               };
             }
           ).__TELODRIVE_DESKTOP__
@@ -833,12 +840,14 @@ export default function App() {
               startByte: start,
               chunkSize: blobSlice.size,
             });
+            ensureNotAborted();
             await api.registerUploadedChunk(init.uploadId, i, {
               size: directRes.size,
               sha256: directRes.sha256,
               telegramMessageId: directRes.telegramMessageId,
               encrypted: false,
             });
+            ensureNotAborted();
             bytesByChunk.set(i, blobSlice.size);
             completedChunks += 1;
             emitProgress(
@@ -893,6 +902,7 @@ export default function App() {
                       chunkIndex: i,
                       totalChunks: init.totalChunks,
                       blob: blobSlice,
+                      signal: controller.signal,
                       onProgress: (chunkBytesDone) => {
                         bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
                         emitProgressThrottled(Math.min(init.totalChunks, completedChunks + 1), true);
@@ -941,6 +951,7 @@ export default function App() {
                 }
               }
               if (regErr) throw regErr;
+              ensureNotAborted();
 
               bytesByChunk.set(i, blobSlice.size);
               completedChunks += 1;
@@ -957,6 +968,7 @@ export default function App() {
             await runRelayPipeline(relayStartChunk);
           }
         }
+        ensureNotAborted();
         // All chunks are on Telegram now. Mark the bar as "finishing" while the
         // final metadata write happens.
         setUploadTasks((prev) =>
@@ -967,6 +979,9 @@ export default function App() {
       } finally {
         unsubscribeDirect?.();
       }
+
+      // Cancelled after the last chunk must never complete the upload.
+      ensureNotAborted();
 
       const completed = await api.completeUpload(init.uploadId);
       setItems((prev) => [...prev, completed.item]);
@@ -1677,6 +1692,26 @@ export default function App() {
         tasks={uploadTasks}
         onCancel={(id) => {
           uploadControllersRef.current.get(id)?.abort();
+          // Let the Electron main process stop an in-flight direct chunk too.
+          try {
+            const desktop = (
+              window as unknown as {
+                __TELODRIVE_DESKTOP__?: { cancelDirectUpload?: (taskId: string) => Promise<unknown> };
+              }
+            ).__TELODRIVE_DESKTOP__;
+            void desktop?.cancelDirectUpload?.(id);
+          } catch {
+            // Ignore bridge errors on web
+          }
+          // Show the cancel immediately instead of waiting for the network call
+          // to unwind.
+          setUploadTasks((prev) =>
+            prev.map((t) =>
+              t.id === id && (t.status === 'uploading' || t.status === 'queued')
+                ? { ...t, status: 'cancelled', error: 'Cancelled', etaSeconds: null }
+                : t
+            )
+          );
         }}
         onDismissCompleted={() =>
           setUploadTasks((prev) =>

@@ -436,6 +436,7 @@ export async function directBrowserUploadChunk(opts: {
   totalChunks: number;
   blob: Blob;
   onProgress?: (bytesDone: number) => void;
+  signal?: AbortSignal;
 }): Promise<{ ok: true; telegramMessageId: number; size: number; sha256: string }> {
   const {
     apiId,
@@ -448,7 +449,14 @@ export async function directBrowserUploadChunk(opts: {
     totalChunks,
     blob,
     onProgress,
+    signal,
   } = opts;
+
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+  };
 
   const key = `${apiId}:${sessionString.slice(-20)}`;
   const arrayBuf = await blob.arrayBuffer();
@@ -480,6 +488,7 @@ export async function directBrowserUploadChunk(opts: {
     const runWorker = async (workerIdx: number) => {
       let clientIdx = workerIdx % clients.length;
       while (true) {
+        throwIfAborted();
         const partIdx = nextPart;
         if (partIdx >= partCount) return;
         nextPart += 1;
@@ -490,6 +499,7 @@ export async function directBrowserUploadChunk(opts: {
 
         let lastErr: unknown = null;
         for (let attempt = 0; attempt < 4; attempt += 1) {
+          throwIfAborted();
           const client = clients[clientIdx % clients.length];
           try {
             await withTimeout(
@@ -543,6 +553,10 @@ export async function directBrowserUploadChunk(opts: {
 
     const totalWorkers = Math.min(clients.length * IN_FLIGHT_PER_CONNECTION, partCount);
     await Promise.all(Array.from({ length: totalWorkers }, (_, idx) => runWorker(idx)));
+
+    // If the user cancelled while the last parts were completing, never send
+    // the Telegram message for this chunk.
+    throwIfAborted();
 
     const sha256 = await sha256Promise;
     const inputFile = isLarge
