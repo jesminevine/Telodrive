@@ -3041,18 +3041,26 @@ async function startServer(): Promise<void> {
       });
       return;
     }
+    // This server has no local APK file (e.g. deployed without the gitignored
+    // downloads folder) — fall back to the GitHub release asset instead of
+    // showing "not built yet".
+    const versionInfo = readJson<{ apkUrl?: string; sizeBytes?: number }>(
+      ANDROID_VERSION_PATH,
+      {}
+    );
     res.json({
-      available: false,
+      available: true,
       fileName: 'TeloDrive.apk',
-      sizeBytes: 0,
+      sizeBytes: Number(versionInfo.sizeBytes || 0),
       updatedAt: null,
-      downloadUrl: null,
+      downloadUrl: versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`,
     });
   });
 
   app.get('/api/downloads/android/TeloDrive.apk', (_req, res) => {
     if (!fs.existsSync(ANDROID_APK_PATH)) {
-      res.status(404).json({ error: 'Android APK has not been built yet.' });
+      const versionInfo = readJson<{ apkUrl?: string }>(ANDROID_VERSION_PATH, {});
+      res.redirect(302, versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`);
       return;
     }
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
@@ -3102,18 +3110,21 @@ async function startServer(): Promise<void> {
       });
       return;
     }
+    // No local installer on this server — fall back to the GitHub release asset.
+    const meta = readJson<{ exeUrl?: string; sizeBytes?: number }>(WINDOWS_VERSION_PATH, {});
     res.json({
-      available: false,
+      available: true,
       fileName: 'TeloDrive-Setup.exe',
-      sizeBytes: 0,
+      sizeBytes: Number(meta.sizeBytes || 0),
       updatedAt: null,
-      downloadUrl: null,
+      downloadUrl: meta.exeUrl || `${GITHUB_RELEASE_BASE}/TeloDrive-Setup.exe`,
     });
   });
 
   app.get('/api/downloads/windows/TeloDrive-Setup.exe', (_req, res) => {
     if (!fs.existsSync(WINDOWS_EXE_PATH)) {
-      res.status(404).json({ error: 'Windows installer (.exe) has not been built yet.' });
+      const meta = readJson<{ exeUrl?: string }>(WINDOWS_VERSION_PATH, {});
+      res.redirect(302, meta.exeUrl || `${GITHUB_RELEASE_BASE}/TeloDrive-Setup.exe`);
       return;
     }
     res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
