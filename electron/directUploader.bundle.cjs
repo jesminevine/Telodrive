@@ -36144,8 +36144,8 @@ var import_Helpers = __toESM(require_Helpers(), 1);
 var import_sessions = __toESM(require_sessions(), 1);
 var PART_SIZE = 512 * 1024;
 var LARGE_FILE_THRESHOLD = 10 * 1024 * 1024;
-var NUM_CONNECTIONS = 4;
-var IN_FLIGHT_PER_CONNECTION = 6;
+var NUM_CONNECTIONS = 8;
+var IN_FLIGHT_PER_CONNECTION = 4;
 var poolCache = /* @__PURE__ */ new Map();
 function generateRandomBigInt() {
   return (0, import_Helpers.readBigIntFromBuffer)((0, import_Helpers.generateRandomBytes)(8), true, true);

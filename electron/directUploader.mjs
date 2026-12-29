@@ -6,8 +6,8 @@ import { StringSession } from 'telegram/sessions/index.js';
 
 const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
 const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
-const NUM_CONNECTIONS = 4; // 4 independent native TCP MTProto sockets
-const IN_FLIGHT_PER_CONNECTION = 6; // 24 total 512 KB parts continuously in flight (12 MB)
+const NUM_CONNECTIONS = 8; // 8 independent native TCP MTProto sockets
+const IN_FLIGHT_PER_CONNECTION = 4; // 32 total 512 KB parts continuously in flight (16 MB)
 
 const poolCache = new Map();
 

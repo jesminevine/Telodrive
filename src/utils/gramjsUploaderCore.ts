@@ -13,17 +13,32 @@ if (typeof globalThis !== 'undefined' && !g.Buffer) {
 
 const PART_SIZE = 512 * 1024; // 512 KB (Telegram MTProto maximum part size)
 const LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
-const NUM_CONNECTIONS = 4; // 4 independent WSS MTProto sockets (stable in browsers)
-// Keep 6 x 512 KB parts in flight per socket (24 total = 12 MB).
-// Higher bursts (like 64 x 512 KB = 32 MB) saturate a single WebSocket send
-// queue and cause MTProto request timeouts that trigger slow server relay fallback.
-const IN_FLIGHT_PER_CONNECTION = 6;
+const NUM_CONNECTIONS = 8; // 8 independent WSS MTProto sockets for higher parallel throughput
+// Keep 4 x 512 KB parts in flight per socket (32 total = 16 MB).
+// More sockets with smaller per-socket queues bypasses Telegram's per-connection
+// pacing without saturating a single WebSocket send buffer.
+const IN_FLIGHT_PER_CONNECTION = 4;
 
 const poolCache = new Map<string, TelegramClientType[]>();
 
 // Cache the resolved InputPeer per channel so chunks 2..N don't repeat the
 // (relatively slow) getDialogs resolution over the browser WebSocket.
 const peerCache = new Map<string, unknown>();
+
+const WEB_DC_HOSTS: Record<number, string> = {
+  1: 'pluto.web.telegram.org',
+  2: 'venus.web.telegram.org',
+  3: 'aurora.web.telegram.org',
+  4: 'vesta.web.telegram.org',
+  5: 'flora.web.telegram.org',
+};
+
+function resolveWebDcHost(dcId: number | undefined, fallbackIp: string): string {
+  if (dcId && WEB_DC_HOSTS[dcId]) {
+    return WEB_DC_HOSTS[dcId];
+  }
+  return fallbackIp;
+}
 
 const closeError = new Error('WebSocket was closed');
 
@@ -133,6 +148,8 @@ class FastPromisedWebSockets {
   }
 
   getWebSocketLink(ip: string, port: number, testServers = false): string {
+    // Raw IPv4 addresses fail TLS certificate validation on Telegram's *.web.telegram.org cert.
+    // Safety net: keep already-resolved hostnames intact.
     if (port === 443) {
       return `wss://${ip}:${port}/apiws${testServers ? '_test' : ''}`;
     }
@@ -276,8 +293,18 @@ async function createWssClient(
   apiHash: string,
   sessionString: string
 ): Promise<TelegramClientType> {
+  const session = new lib.StringSession(sessionString);
+  // Node.js backends save the DC's raw IPv4 address (e.g. 91.108.56.121) into
+  // StringSession, which fails TLS validation in browsers on wss://<ip>:443/apiws
+  // because Telegram's certificate only covers *.web.telegram.org.
+  // Rewrite the session's serverAddress to the official web DC hostname while
+  // preserving the authKey and dcId.
+  const webHost = resolveWebDcHost(session.dcId, session.serverAddress);
+  if (webHost !== session.serverAddress || session.port !== 443) {
+    session.setDC(session.dcId, webHost, 443);
+  }
   const client = new lib.TelegramClient(
-    new lib.StringSession(sessionString),
+    session,
     Number(apiId),
     String(apiHash),
     {
@@ -290,6 +317,9 @@ async function createWssClient(
     }
   );
   (client as unknown as { _loopStarted?: boolean })._loopStarted = true;
+  if (typeof (client as unknown as { setLogLevel?: (l: string) => void }).setLogLevel === 'function') {
+    (client as unknown as { setLogLevel: (l: string) => void }).setLogLevel('error');
+  }
   await withTimeout(client.connect(), 15000, 'Direct Telegram WSS connect');
   return client;
 }
@@ -460,11 +490,15 @@ export async function directBrowserUploadChunk(opts: {
 
   const key = `${apiId}:${sessionString.slice(-20)}`;
   const arrayBuf = await blob.arrayBuffer();
-  const dataBuf = Buffer.from(arrayBuf);
-  const actualSize = dataBuf.length;
+  const actualSize = arrayBuf.byteLength;
   const sha256Promise = computeSha256Prefix(new Uint8Array(arrayBuf));
 
   const lib = await loadTelegram();
+  // Always wrap using globalThis.Buffer (the exact constructor GramJS's Buffer.isBuffer checks).
+  // Calling polyfill `Buffer.from(...).subarray(...)` can fail GramJS's `CastError: expected buffer`
+  // when two Buffer constructors exist in the same runtime.
+  const GlobalBuffer = (globalThis as unknown as { Buffer: typeof Buffer }).Buffer || Buffer;
+  const dataBuf = GlobalBuffer.from(arrayBuf);
 
   const isLarge = actualSize > LARGE_FILE_THRESHOLD;
   const partCount = Math.ceil(actualSize / PART_SIZE);
@@ -495,7 +529,8 @@ export async function directBrowserUploadChunk(opts: {
 
         const start = partIdx * PART_SIZE;
         const end = Math.min(actualSize, start + PART_SIZE);
-        const bytes = dataBuf.subarray(start, end);
+        // Zero-copy Buffer view matching GramJS's Buffer constructor
+        const bytes = GlobalBuffer.from(dataBuf.buffer, dataBuf.byteOffset + start, end - start);
 
         let lastErr: unknown = null;
         for (let attempt = 0; attempt < 4; attempt += 1) {
