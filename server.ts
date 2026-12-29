@@ -2628,7 +2628,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const access = evaluateShareAccess(req, found);
-    if (!access.ok) {
+    if (access.ok === false) {
       res.status(access.status).json({
         error: access.error,
         requiresAuth: Boolean(access.requiresAuth),
@@ -2656,7 +2656,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const access = evaluateShareAccess(req, found);
-    if (!access.ok) {
+    if (access.ok === false) {
       res.status(access.status).json({
         error: access.error,
         requiresAuth: Boolean(access.requiresAuth),
@@ -2699,7 +2699,7 @@ async function startServer(): Promise<void> {
       return;
     }
     const access = evaluateShareAccess(req, found);
-    if (!access.ok) {
+    if (access.ok === false) {
       res.status(access.status).json({
         error: access.error,
         requiresAuth: Boolean(access.requiresAuth),
