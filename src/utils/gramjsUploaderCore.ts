@@ -351,11 +351,24 @@ export async function directBrowserUploadChunk(opts: {
       ? new lib.Api.InputFileBig({ id: fileId, parts: partCount, name: partName })
       : new lib.Api.InputFile({ id: fileId, parts: partCount, name: partName, md5Checksum: '' });
 
-    const sent = await clients[0].sendFile(resolvedPeer, {
+    // Always send the chunk as a PLAIN document. If Telegram sees a video mime +
+    // DocumentAttributeVideo it runs server-side video processing inside the
+    // SendMedia call, which can take minutes for single-chunk video files.
+    const media = new lib.Api.InputMediaUploadedDocument({
       file: inputFile,
-      forceDocument: totalChunks > 1,
-      caption,
+      mimeType: 'application/octet-stream',
+      attributes: [new lib.Api.DocumentAttributeFilename({ fileName: partName })],
+      forceFile: true,
     });
+    const request = new lib.Api.messages.SendMedia({
+      peer: resolvedPeer as never,
+      media,
+      message: caption,
+    });
+    const result = await clients[0].invoke(request);
+    const sent = clients[0]._getResponseMessage(request, result, resolvedPeer as never) as {
+      id: number;
+    };
 
     return {
       ok: true,

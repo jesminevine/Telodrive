@@ -533,11 +533,17 @@ export default function App() {
     setUploadTasks((prev) => [initialTask, ...prev]);
 
     try {
+      // On the web (no desktop bridge) the browser uploads each chunk straight
+      // to Telegram, so the whole chunk is held in tab memory. Cap it at 64 MB
+      // so a big video can't blow up the tab; desktop keeps the server default.
+      const directBrowserChunkBytes =
+        !isDesktopApp() && !isNativeApp() ? 64 * 1024 * 1024 : undefined;
       const init = await api.initUpload({
         fileName: file.name,
         mimeType: file.type || 'application/octet-stream',
         size: file.size,
         parentId: targetParentId,
+        chunkSizeBytes: directBrowserChunkBytes,
       });
 
       setUploadTasks((prev) =>
@@ -650,7 +656,7 @@ export default function App() {
         channelAccessHash?: string | null;
         encryptUploads?: boolean;
       } | null = null;
-      if (init.storageBackend === 'telegram_mtproto' && desktopBridge?.directUploadChunk) {
+      if (init.storageBackend === 'telegram_mtproto') {
         try {
           const ds = await api.getDirectSession();
           if (ds.enabled && !ds.encryptUploads && ds.apiId && ds.apiHash && ds.sessionString && ds.channelId) {
@@ -661,15 +667,18 @@ export default function App() {
         }
       }
 
-      // Use direct desktop only when the desktop app has a local file path;
-      // browser direct uploads were removed. Everything below runs via relay.
+      // Direct desktop: local file path + native TCP.
+      // Direct browser: bytes go browser -> Telegram over WebSocket, so nothing
+      // (and no bandwidth quota) passes through the TeloDrive server. Falls back
+      // to the server relay on any failure.
       const useDirectDesktop = Boolean(directSession && desktopBridge?.directUploadChunk && localFilePath);
+      const useDirectBrowser = Boolean(!useDirectDesktop && directSession);
       const setTransport = (transport: 'direct' | 'relay') => {
         setUploadTasks((prev) =>
           prev.map((t) => (t.id === taskId ? { ...t, transport } : t))
         );
       };
-      setTransport(useDirectDesktop ? 'direct' : 'relay');
+      setTransport(useDirectDesktop || useDirectBrowser ? 'direct' : 'relay');
       const unsubscribeDirect =
         useDirectDesktop && desktopBridge?.onDirectUploadProgress
           ? desktopBridge.onDirectUploadProgress((payload) => {
@@ -836,9 +845,80 @@ export default function App() {
             );
           }
         } else {
-          // Server relay pipeline (fast path): upload chunk data to the server
-          // with high concurrency, then commit chunks in order to Telegram.
-          await runRelayPipeline(0);
+          // Try direct browser upload first: chunks go browser -> Telegram over
+          // WebSocket, so no bytes (and no bandwidth quota) pass through the
+          // TeloDrive server. On the first failure switch to the server relay
+          // for the remaining chunks.
+          const directAvailable = useDirectBrowser && directSession;
+          // Start of the chunk range that still needs the server relay. When
+          // direct is available we start at 0 and advance as chunks succeed;
+          // if direct is unavailable the whole file goes through the relay.
+          let relayStartChunk: number | null = 0;
+          let fallbackWarned = false;
+
+          if (directAvailable && directSession) {
+            for (let i = 0; i < init.totalChunks; i += 1) {
+              if (controller.signal.aborted) {
+                throw new DOMException('Cancelled', 'AbortError');
+              }
+              const start = i * init.chunkSize;
+              const end = Math.min(file.size, start + init.chunkSize);
+              const blobSlice = file.slice(start, end);
+              setUploadTasks((prev) =>
+                prev.map((t) =>
+                  t.id === taskId
+                    ? { ...t, currentChunk: Math.min(init.totalChunks, completedChunks + 1) }
+                    : t
+                )
+              );
+              try {
+                const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
+                const directRes = await directBrowserUploadChunk({
+                  apiId: directSession.apiId!,
+                  apiHash: directSession.apiHash!,
+                  sessionString: directSession.sessionString!,
+                  channelId: directSession.channelId!,
+                  channelAccessHash: directSession.channelAccessHash || undefined,
+                  fileName: file.name,
+                  chunkIndex: i,
+                  totalChunks: init.totalChunks,
+                  blob: blobSlice,
+                  onProgress: (chunkBytesDone) => {
+                    bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
+                    emitProgressThrottled(Math.min(init.totalChunks, completedChunks + 1), true);
+                  },
+                });
+                await api.registerUploadedChunk(init.uploadId, i, {
+                  size: directRes.size,
+                  sha256: directRes.sha256,
+                  telegramMessageId: directRes.telegramMessageId,
+                  encrypted: false,
+                });
+                bytesByChunk.set(i, blobSlice.size);
+                completedChunks += 1;
+                emitProgress(
+                  Math.min(init.totalChunks, completedChunks),
+                  completedChunks < init.totalChunks
+                );
+                relayStartChunk = i + 1;
+              } catch (directErr) {
+                console.warn('Direct browser upload failed, switching to server relay:', directErr);
+                if (!fallbackWarned) {
+                  fallbackWarned = true;
+                  const msg =
+                    directErr instanceof Error ? directErr.message : String(directErr || 'unknown error');
+                  notify(`Direct upload failed (${msg.slice(0, 80)}) - using server relay.`, 'error');
+                }
+                relayStartChunk = i;
+                break;
+              }
+            }
+          }
+
+          if (relayStartChunk !== null && relayStartChunk < init.totalChunks) {
+            if (fallbackWarned) setTransport('relay');
+            await runRelayPipeline(relayStartChunk);
+          }
         }
         // All chunks are on Telegram now. Mark the bar as "finishing" while the
         // final metadata write happens.
