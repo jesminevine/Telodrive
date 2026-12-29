@@ -11,6 +11,10 @@ const DIST_DIR = path.join(__dirname, '..', 'dist');
 const ICON_PATH = path.join(__dirname, 'icon.png');
 const FIXED_LOOPBACK_PORT = 47831;
 const DEFAULT_SERVER_URL = 'https://telodrive-backend-production-57c7dd9f.up.railway.app';
+// Old default backends that are no longer online. Saved settings pointing at
+// them are upgraded to the current default so existing installs don't get
+// stuck on a dead host.
+const LEGACY_SERVER_URLS = ['https://telodrive-backend.onrender.com'];
 const START_HIDDEN = process.argv.includes('--hidden');
 
 let mainWindow = null;
@@ -81,6 +85,13 @@ function savePersistedSession(patch) {
   return next;
 }
 
+function normalizeServerUrl(url) {
+  const clean = String(url || '').trim().replace(/\/+$/, '');
+  if (!clean) return DEFAULT_SERVER_URL;
+  if (LEGACY_SERVER_URLS.includes(clean)) return DEFAULT_SERVER_URL;
+  return clean;
+}
+
 function loadDesktopSettings() {
   const defaults = {
     driveLetter: 'T',
@@ -98,6 +109,7 @@ function loadDesktopSettings() {
       ...defaults,
       ...raw,
       driveLetter: sanitizeDriveLetter(raw.driveLetter || 'T'),
+      serverUrl: normalizeServerUrl(raw.serverUrl),
     };
   } catch {
     return defaults;
@@ -111,7 +123,7 @@ function saveDesktopSettings(patch) {
     ...(patch || {}),
   };
   next.driveLetter = sanitizeDriveLetter(next.driveLetter || 'T');
-  next.serverUrl = String(next.serverUrl || DEFAULT_SERVER_URL).trim().replace(/\/+$/, '');
+  next.serverUrl = normalizeServerUrl(next.serverUrl);
   next.autoStart = Boolean(next.autoStart);
   next.autoMount = Boolean(next.autoMount);
   try {

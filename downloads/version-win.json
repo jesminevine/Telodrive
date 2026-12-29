@@ -1,6 +1,6 @@
 {
-  "version": "1.0.15",
-  "versionCode": 29,
-  "sizeBytes": 127664228,
-  "releaseNotes": "TeloDrive v1.0.15 — Migrated backend to Railway, direct Telegram upload, and faster WSS/TCP pipeline."
+  "version": "1.0.16",
+  "versionCode": 30,
+  "sizeBytes": 127664382,
+  "releaseNotes": "TeloDrive v1.0.16 — Auto-upgrade old saved server address to the Railway backend, clearer server status message."
 }

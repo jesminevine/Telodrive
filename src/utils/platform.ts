@@ -4,8 +4,8 @@ const DEVICE_ACCOUNTS_KEY = 'telocrate-device-account-ids';
 const SERVER_URL_KEY = 'telocrate-server-url';
 const REMEMBER_LOGIN_KEY = 'telodrive-remember-login';
 export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend-production-57c7dd9f.up.railway.app';
-export const APP_VERSION = '1.0.15';
-export const APP_VERSION_CODE = 29;
+export const APP_VERSION = '1.0.16';
+export const APP_VERSION_CODE = 30;
 
 export function isRememberLoginEnabled(): boolean {
   try {
@@ -120,11 +120,22 @@ export function verifyAppLockPin(pin: string): boolean {
   }
 }
 
+// Old default backends that are no longer online. A saved server address that
+// matches one of these is silently upgraded to the current default backend so
+// existing installs don't stay stuck on a dead host.
+const LEGACY_SERVER_URLS = ['https://telodrive-backend.onrender.com'];
+
 export function getConfiguredServerUrl(): string {
   try {
     if (typeof window === 'undefined') return '';
     const saved = (window.localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '');
-    if (saved) return saved;
+    if (saved) {
+      if (LEGACY_SERVER_URLS.includes(saved)) {
+        window.localStorage.setItem(SERVER_URL_KEY, DEFAULT_LAN_SERVER_URL);
+        return DEFAULT_LAN_SERVER_URL;
+      }
+      return saved;
+    }
     return isNativeApp() || isDesktopApp() ? DEFAULT_LAN_SERVER_URL : '';
   } catch {
     return isNativeApp() || isDesktopApp() ? DEFAULT_LAN_SERVER_URL : '';

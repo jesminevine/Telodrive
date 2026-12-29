@@ -15,6 +15,7 @@ import type { AuthStatus } from '../types/drive';
 import { api } from '../services/api';
 import { validateMultiFactorLoginInput } from '../utils/authLogic';
 import {
+  DEFAULT_LAN_SERVER_URL,
   getConfiguredServerUrl,
   isDesktopApp,
   isNativeApp,
@@ -679,7 +680,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
                         </p>
                         <p className="leading-relaxed">
                           Make sure your TeloDrive server is running (default{' '}
-                          <span className="font-mono">https://telodrive-backend.onrender.com</span>
+                          <span className="font-mono">{DEFAULT_LAN_SERVER_URL}</span>
                           ), or enter your server address below.
                         </p>
                         <div className="flex items-center gap-1.5">
