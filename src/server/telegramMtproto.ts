@@ -876,25 +876,53 @@ export async function resolveChannelWithSession(
   }
 }
 
-// Persistent native TCP upload client pool so multi-chunk videos don't reconnect per chunk
-const uploadClientPool = new Map<string, { client: TelegramClient; lastUsed: number }>();
+// Persistent native TCP upload client pool so multi-chunk videos don't reconnect per chunk.
+// We keep a few separate connections so concurrent chunk commits don't queue on one
+// MTProto connection's send loop.
+const UPLOAD_POOL_SIZE = 3;
+const uploadClientPool = new Map<string, { clients: TelegramClient[]; lastUsed: number }>();
 
 async function getPooledUploadClient(cfg: StoredMtprotoConfig): Promise<TelegramClient> {
   const key = `${cfg.apiId}:${cfg.account?.id || cfg.sessionString?.slice(-16) || 'default'}`;
-  const existing = uploadClientPool.get(key);
-  if (existing && existing.client.connected) {
-    existing.lastUsed = Date.now();
-    return existing.client;
+  let entry = uploadClientPool.get(key);
+  if (!entry || entry.clients.length < UPLOAD_POOL_SIZE || entry.clients.some((c) => !c.connected)) {
+    if (entry) {
+      uploadClientPool.delete(key);
+      await Promise.all(entry.clients.map((c) => destroyClientSafely(c)));
+    }
+    const created: TelegramClient[] = [];
+    for (let i = 0; i < UPLOAD_POOL_SIZE; i += 1) {
+      try {
+        const client = createTempClient(cfg.apiId!, cfg.apiHash!, cfg.sessionString!, false);
+        await client.connect();
+        created.push(client);
+      } catch {
+        // keep whatever connections succeeded
+      }
+    }
+    if (created.length === 0) {
+      throw new Error('Could not connect to Telegram for upload.');
+    }
+    entry = { clients: created, lastUsed: Date.now() };
+    uploadClientPool.set(key, entry);
+  } else {
+    entry.lastUsed = Date.now();
   }
-  if (existing) {
-    uploadClientPool.delete(key);
-    await destroyClientSafely(existing.client);
+  // Pick the least busy connection (round-robin-ish using index of next request).
+  const idx = poolPickCounter.get(key) ?? 0;
+  poolPickCounter.set(key, (idx + 1) % entry.clients.length);
+  const client = entry.clients[idx % entry.clients.length];
+  if (!client.connected) {
+    try {
+      await client.connect();
+    } catch {
+      return entry.clients[0];
+    }
   }
-  const client = createTempClient(cfg.apiId!, cfg.apiHash!, cfg.sessionString!, false);
-  await client.connect();
-  uploadClientPool.set(key, { client, lastUsed: Date.now() });
   return client;
 }
+
+const poolPickCounter = new Map<string, number>();
 
 // Pre-warm the pooled Telegram upload client + resolve the channel peer so the
 // first chunk commit starts uploading immediately instead of waiting for a
@@ -906,10 +934,11 @@ export async function prewarmTelegramUpload(
 ): Promise<void> {
   if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) return;
   try {
-    const client = await getPooledUploadClient(cfg);
     const peer = `-100${String(channelId).replace(/^-100/, '')}`;
-    // Resolve + cache the entity so the first sendFile has nothing to look up.
-    await client.getInputEntity(peer);
+    for (let i = 0; i < UPLOAD_POOL_SIZE; i += 1) {
+      const client = await getPooledUploadClient(cfg);
+      client.getInputEntity(peer).catch(() => undefined);
+    }
   } catch {
     // Pre-warm is best-effort; real upload will retry connect on its own.
   }
@@ -939,6 +968,7 @@ async function uploadFileFastMtproto(
   const partSize = FAST_PART_BYTES;
   const partCount = Math.max(1, Math.ceil(fileSize / partSize));
   const fh = await fs.promises.open(filePath, 'r');
+  const uploadStartedAt = Date.now();
   let nextPart = 0;
   let doneBytes = 0;
   let lastEmit = 0;
@@ -999,6 +1029,9 @@ async function uploadFileFastMtproto(
   } finally {
     await fh.close();
   }
+  console.log(
+    `[fast-upload] ${partCount} parts x ${(partSize / 1024).toFixed(0)}KB (${(fileSize / 1024 / 1024).toFixed(1)}MB) done in ${((Date.now() - uploadStartedAt) / 1000).toFixed(1)}s`
+  );
   return { id: fileId, parts: partCount };
 }
 
@@ -1060,7 +1093,9 @@ export async function uploadChunkViaMtproto(
         media,
         message: caption,
       });
+      const tSend = Date.now();
       const result = await client.invoke(request);
+      console.log(`[fast-upload] SendMedia took ${((Date.now() - tSend) / 1000).toFixed(1)}s`);
       const sent = client._getResponseMessage(request, result, entity) as { id: number };
       return { messageId: sent.id };
     }
@@ -1077,8 +1112,17 @@ export async function uploadChunkViaMtproto(
     });
     return { messageId: sent.id };
   } catch (err) {
-    // Drop broken pooled client so next retry/chunk opens a fresh TCP connection
-    uploadClientPool.delete(poolKey);
+    // Drop the broken pooled client so the next retry/chunk opens a fresh TCP
+    // connection, but keep any healthy siblings in the pool.
+    const entry = uploadClientPool.get(poolKey);
+    if (entry) {
+      const rest = entry.clients.filter((c) => c !== client && c.connected);
+      if (rest.length > 0) {
+        uploadClientPool.set(poolKey, { clients: rest, lastUsed: Date.now() });
+      } else {
+        uploadClientPool.delete(poolKey);
+      }
+    }
     await destroyClientSafely(client);
     if (isTelegramTimeoutError(err)) {
       throw new Error('Upload to Telegram timed out. Please retry this file.');

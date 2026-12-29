@@ -2373,11 +2373,19 @@ async function startServer(): Promise<void> {
       } finally {
         fs.closeSync(fd);
       }
+      const totalParts = Number(req.query.totalParts);
+      if (Number.isFinite(totalParts) && partIndex === totalParts - 1) {
+        const elapsed = (Date.now() - Date.parse(upload.createdAt)) / 1000;
+        console.log(
+          `[upload] chunk ${index + 1}/${upload.totalChunks} data complete on server after ${elapsed.toFixed(1)}s`
+        );
+      }
       res.json({ ok: true, index, partIndex, receivedBytes: partBuf.length });
     }
   );
 
   app.post('/api/files/upload/:uploadId/chunk/:index/commit', requireAuth, async (req, res) => {
+    const commitStartedAt = Date.now();
     const uploads = loadUploads();
     const upload = uploads[req.params.uploadId];
     if (!upload) {
@@ -2443,6 +2451,7 @@ async function startServer(): Promise<void> {
 
     if (tg.mtproto?.sessionString && tg.mtproto?.activeChannel?.id) {
       try {
+        const tTg = Date.now();
         const mtResult = await uploadChunkViaMtproto(
           tg.mtproto,
           tg.mtproto.activeChannel.id,
@@ -2456,6 +2465,12 @@ async function startServer(): Promise<void> {
         );
         chunkMeta.backend = 'telegram_mtproto';
         chunkMeta.telegramMessageId = mtResult.messageId;
+        const tgMs = Date.now() - tTg;
+        const totalMs = Date.now() - commitStartedAt;
+        const mbps = uploadSize > 0 ? (uploadSize / 1024 / 1024) / (tgMs / 1000) : 0;
+        console.log(
+          `[commit] chunk ${index + 1}/${upload.totalChunks} size=${(uploadSize / 1024 / 1024).toFixed(1)}MB telegram=${(tgMs / 1000).toFixed(1)}s (${mbps.toFixed(2)} MB/s) total=${(totalMs / 1000).toFixed(1)}s`
+        );
       } catch (err) {
         res.status(502).json({
           error: `Telegram channel upload failed on chunk ${index + 1}: ${(err as Error).message}`,
