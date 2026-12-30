@@ -60,7 +60,10 @@ import { SettingsModal } from './components/SettingsModal';
 import { LinkTelegramModal } from './components/LinkTelegramModal';
 import { MandatorySecuritySetupModal } from './components/MandatorySecuritySetupModal';
 import { MoveModal, NameModal, ShareModal } from './components/DriveModals';
-import { UploadQueueDrawer } from './components/UploadQueueDrawer';
+import {
+  UploadQueueDrawer,
+  type DriveTransferState,
+} from './components/UploadQueueDrawer';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { TeloCrateLogo } from './components/TeloCrateLogo';
 
@@ -118,6 +121,40 @@ export default function App() {
   const [detailsItem, setDetailsItem] = useState<DriveItem | null>(null);
   const [renameItem, setRenameItem] = useState<DriveItem | null>(null);
   const [moveItem, setMoveItem] = useState<DriveItem | null>(null);
+  const [driveTransfers, setDriveTransfers] = useState<DriveTransferState>({
+    active: false,
+    letter: null,
+    paused: false,
+    items: [],
+  });
+
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const desktop = (
+      window as unknown as {
+        __TELODRIVE_DESKTOP__?: {
+          getDriveQueue?: () => Promise<DriveTransferState>;
+        };
+      }
+    ).__TELODRIVE_DESKTOP__;
+    if (!desktop?.getDriveQueue) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await desktop.getDriveQueue!();
+        if (!cancelled && res) setDriveTransfers(res);
+      } catch {
+        // Ignore transient IPC errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
   const [shareItem, setShareItem] = useState<DriveItem | null>(null);
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -1703,6 +1740,46 @@ export default function App() {
       {/* Upload Queue Drawer */}
       <UploadQueueDrawer
         tasks={uploadTasks}
+        driveTransfers={driveTransfers}
+        onPauseDriveTransfers={async (paused) => {
+          const desktop = (
+            window as unknown as {
+              __TELODRIVE_DESKTOP__?: {
+                pauseDriveTransfers?: (p: boolean) => Promise<{ ok: boolean; paused?: boolean }>;
+              };
+            }
+          ).__TELODRIVE_DESKTOP__;
+          const res = await desktop?.pauseDriveTransfers?.(paused);
+          if (res?.ok) {
+            setDriveTransfers((prev) => ({ ...prev, paused: Boolean(res.paused) }));
+            notify(res.paused ? 'Mounted drive uploads paused.' : 'Mounted drive uploads resumed.');
+          }
+        }}
+        onCancelDriveTransfer={async (item) => {
+          const desktop = (
+            window as unknown as {
+              __TELODRIVE_DESKTOP__?: {
+                cancelDriveTransfer?: (payload: { id: number | null; name: string }) => Promise<{ ok: boolean }>;
+              };
+            }
+          ).__TELODRIVE_DESKTOP__;
+          setDriveTransfers((prev) => ({
+            ...prev,
+            items: prev.items.filter((i) => i.name !== item.name),
+          }));
+          await desktop?.cancelDriveTransfer?.(item);
+          notify(`Cancelled drive upload "${item.name}".`);
+        }}
+        onClearDriveQueue={async () => {
+          const desktop = (
+            window as unknown as {
+              __TELODRIVE_DESKTOP__?: { clearDriveQueue?: () => Promise<{ ok: boolean }> };
+            }
+          ).__TELODRIVE_DESKTOP__;
+          setDriveTransfers((prev) => ({ ...prev, items: [] }));
+          await desktop?.clearDriveQueue?.();
+          notify('Cancelled all pending drive uploads.');
+        }}
         onCancel={(id) => {
           uploadControllersRef.current.get(id)?.abort();
           // Delete the chunks already uploaded for this file on the server

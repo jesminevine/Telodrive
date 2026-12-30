@@ -22,6 +22,9 @@ let tray = null;
 let staticServer = null;
 let rcloneProc = null;
 let rcloneMountedLetter = null;
+let rcloneRcPort = 5572;
+let rcloneTransfersPaused = false;
+const cancelledDriveNames = new Set();
 let appUrl = '';
 let isQuitting = false;
 
@@ -210,7 +213,206 @@ function checkRcloneAvailable() {
   });
 }
 
+function getRcloneCacheDir() {
+  return path.join(app.getPath('userData'), 'rclone-cache');
+}
+
+function callRcloneRc(endpoint, body = {}) {
+  return new Promise((resolve, reject) => {
+    if (!rcloneProc) {
+      reject(new Error('Drive is not mounted via rclone.'));
+      return;
+    }
+    const payload = JSON.stringify(body || {});
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: rcloneRcPort,
+        path: `/${endpoint.replace(/^\/+/, '')}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+        },
+        timeout: 2500,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode && res.statusCode >= 400) {
+            reject(new Error(text || `rclone RC HTTP ${res.statusCode}`));
+            return;
+          }
+          try {
+            resolve(text ? JSON.parse(text) : {});
+          } catch {
+            resolve({});
+          }
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('rclone RC timeout'));
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
+function removeCachedFileByName(cacheDir, relName) {
+  if (!relName || !fs.existsSync(cacheDir)) return;
+  const target = relName.replace(/^[\\/]+/, '');
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else {
+        const normFull = full.replace(/\\/g, '/').toLowerCase();
+        const normTarget = target.replace(/\\/g, '/').toLowerCase();
+        if (normFull.endsWith(`/${normTarget}`) || entry.name.toLowerCase() === path.basename(normTarget)) {
+          try {
+            fs.unlinkSync(full);
+          } catch {
+            // File may still be open; ignore
+          }
+        }
+      }
+    }
+  };
+  walk(cacheDir);
+}
+
+async function getDriveTransferQueue() {
+  if (!rcloneProc) {
+    return { active: false, letter: rcloneMountedLetter, paused: false, items: [] };
+  }
+  try {
+    const [stats, queueRes] = await Promise.all([
+      callRcloneRc('core/stats', {}).catch(() => ({})),
+      callRcloneRc('vfs/queue', {}).catch(() => ({})),
+    ]);
+    const transferring = Array.isArray(stats?.transferring) ? stats.transferring : [];
+    const queued = Array.isArray(queueRes?.queue) ? queueRes.queue : [];
+
+    const byName = new Map();
+    for (const q of queued) {
+      const name = String(q.name || '').trim();
+      if (!name || cancelledDriveNames.has(name)) continue;
+      byName.set(name, {
+        id: typeof q.id === 'number' ? q.id : null,
+        name,
+        size: Number(q.size || 0),
+        bytes: 0,
+        percentage: 0,
+        speed: 0,
+        eta: null,
+        uploading: Boolean(q.uploading),
+      });
+    }
+    for (const t of transferring) {
+      const name = String(t.name || '').trim();
+      if (!name || cancelledDriveNames.has(name)) continue;
+      const existing = byName.get(name);
+      const size = Number(t.size || existing?.size || 0);
+      const bytes = Number(t.bytes || 0);
+      const pct =
+        typeof t.percentage === 'number'
+          ? t.percentage
+          : size > 0
+            ? Math.min(100, Math.round((bytes / size) * 100))
+            : 0;
+      byName.set(name, {
+        id: existing?.id ?? null,
+        name,
+        size,
+        bytes,
+        percentage: pct,
+        speed: Number(t.speed || 0),
+        eta: typeof t.eta === 'number' ? t.eta : null,
+        uploading: true,
+      });
+    }
+
+    // Clear cancelled markers for names no longer reported by rclone
+    for (const cname of Array.from(cancelledDriveNames)) {
+      const stillInStats = transferring.some((t) => String(t.name || '').trim() === cname);
+      const stillInQueue = queued.some((q) => String(q.name || '').trim() === cname);
+      if (!stillInStats && !stillInQueue) {
+        cancelledDriveNames.delete(cname);
+      }
+    }
+
+    return {
+      active: true,
+      letter: rcloneMountedLetter,
+      paused: rcloneTransfersPaused,
+      items: Array.from(byName.values()),
+    };
+  } catch {
+    return { active: Boolean(rcloneProc), letter: rcloneMountedLetter, paused: rcloneTransfersPaused, items: [] };
+  }
+}
+
+async function setDriveTransfersPaused(paused) {
+  if (!rcloneProc) {
+    return { ok: false, error: 'Drive is not mounted.' };
+  }
+  const nextPaused = Boolean(paused);
+  try {
+    await callRcloneRc('core/bwlimit', { rate: nextPaused ? '1B' : 'off' });
+    rcloneTransfersPaused = nextPaused;
+    return { ok: true, paused: rcloneTransfersPaused };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+async function cancelDriveTransfer({ id, name }) {
+  if (!rcloneProc) {
+    return { ok: false, error: 'Drive is not mounted.' };
+  }
+  const cleanName = String(name || '').trim();
+  if (cleanName) cancelledDriveNames.add(cleanName);
+
+  try {
+    if (typeof id === 'number') {
+      await callRcloneRc('vfs/queue-set-expiry', {
+        id,
+        expiry: 86400,
+        relative: true,
+      }).catch(() => {});
+    }
+    if (cleanName) {
+      await callRcloneRc('vfs/forget', { file: cleanName }).catch(() => {});
+      removeCachedFileByName(getRcloneCacheDir(), cleanName);
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+async function clearDriveQueue() {
+  const queue = await getDriveTransferQueue();
+  for (const item of queue.items) {
+    await cancelDriveTransfer({ id: item.id, name: item.name });
+  }
+  return { ok: true };
+}
+
 function stopRcloneMount() {
+  rcloneTransfersPaused = false;
+  cancelledDriveNames.clear();
   if (rcloneProc) {
     try {
       rcloneProc.kill();
@@ -260,6 +462,13 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
   });
   stopRcloneMount();
 
+  const cacheDir = getRcloneCacheDir();
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+  } catch {
+    // Ignore
+  }
+
   const args = [
     'mount',
     ':webdav:',
@@ -276,8 +485,14 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
     'TeloDrive',
     '--vfs-cache-mode',
     'writes',
+    '--cache-dir',
+    cacheDir,
     '--dir-cache-time',
     '15s',
+    '--rc',
+    '--rc-addr',
+    `127.0.0.1:${rcloneRcPort}`,
+    '--rc-no-auth',
     '--no-console',
   ];
 
@@ -743,6 +958,10 @@ ipcMain.handle('telodrive:save-desktop-settings', (_event, patch) => {
 ipcMain.handle('telodrive:mount-drive', (_event, opts) => mountDriveLetter(opts));
 ipcMain.handle('telodrive:unmount-drive', (_event, letter) => unmountDriveLetter(letter));
 ipcMain.handle('telodrive:get-mount-status', (_event, letter) => checkDriveMounted(letter));
+ipcMain.handle('telodrive:get-drive-queue', () => getDriveTransferQueue());
+ipcMain.handle('telodrive:pause-drive-transfers', (_event, paused) => setDriveTransfersPaused(paused));
+ipcMain.handle('telodrive:cancel-drive-transfer', (_event, payload) => cancelDriveTransfer(payload || {}));
+ipcMain.handle('telodrive:clear-drive-queue', () => clearDriveQueue());
 ipcMain.handle('telodrive:open-drive', async (_event, rawLetter) => {
   const letter = sanitizeDriveLetter(rawLetter || loadDesktopSettings().driveLetter);
   const err = await shell.openPath(`${letter}:\\`);

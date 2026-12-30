@@ -28,4 +28,8 @@ contextBridge.exposeInMainWorld('__TELODRIVE_DESKTOP__', {
   unmountDrive: (letter) => ipcRenderer.invoke('telodrive:unmount-drive', letter),
   getMountStatus: (letter) => ipcRenderer.invoke('telodrive:get-mount-status', letter),
   openDriveInExplorer: (letter) => ipcRenderer.invoke('telodrive:open-drive', letter),
+  getDriveQueue: () => ipcRenderer.invoke('telodrive:get-drive-queue'),
+  pauseDriveTransfers: (paused) => ipcRenderer.invoke('telodrive:pause-drive-transfers', paused),
+  cancelDriveTransfer: (payload) => ipcRenderer.invoke('telodrive:cancel-drive-transfer', payload),
+  clearDriveQueue: () => ipcRenderer.invoke('telodrive:clear-drive-queue'),
 });
