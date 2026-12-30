@@ -433,7 +433,7 @@ export const AppsPage: React.FC<PageCallbacks> = ({ onOpenSignIn }) => (
             </a>
             <a
               href={ANDROID_APK_DOWNLOAD_URL}
-              download="TeloDrive.apk"
+              download="app-release.apk"
               className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />

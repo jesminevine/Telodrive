@@ -180,7 +180,7 @@ export const AppsAndMountsView: React.FC<AppsAndMountsViewProps> = ({ onNotify }
           {apkStatus?.available && apkStatus.downloadUrl && (
             <a
               href={resolveApiUrl(apkStatus.downloadUrl)}
-              download={apkStatus.fileName || 'TeloDrive.apk'}
+              download={apkStatus.fileName || 'app-release.apk'}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />

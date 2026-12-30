@@ -3091,6 +3091,8 @@ async function startServer(): Promise<void> {
   const ANDROID_APK_PATH = path.resolve(ROOT_DIR, 'downloads', 'TeloDrive.apk');
   const ANDROID_VERSION_PATH = path.resolve(ROOT_DIR, 'downloads', 'version.json');
   const GITHUB_RELEASE_BASE = 'https://github.com/jesminevine/Telodrive/releases/latest/download';
+  // Name of the Android release asset uploaded to GitHub releases.
+  const ANDROID_RELEASE_ASSET = 'app-release.apk';
 
   app.get('/api/app/update', (_req, res) => {
     const versionInfo = readJson<{
@@ -3106,7 +3108,7 @@ async function startServer(): Promise<void> {
     });
     const exists = fs.existsSync(ANDROID_APK_PATH);
     const stat = exists ? fs.statSync(ANDROID_APK_PATH) : null;
-    const remoteUrl = versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`;
+    const remoteUrl = versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/${ANDROID_RELEASE_ASSET}`;
     res.json({
       latestVersion: versionInfo.versionName || '1.0.1',
       latestVersionCode: Number(versionInfo.versionCode) || 15,
@@ -3127,17 +3129,17 @@ async function startServer(): Promise<void> {
     );
     res.json({
       available: true,
-      fileName: 'TeloDrive.apk',
+      fileName: ANDROID_RELEASE_ASSET,
       sizeBytes: Number(versionInfo.sizeBytes || 0),
       updatedAt: null,
-      downloadUrl: versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`,
+      downloadUrl: versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/${ANDROID_RELEASE_ASSET}`,
     });
   });
 
   app.get('/api/downloads/android/TeloDrive.apk', (_req, res) => {
     // Always redirect to the GitHub release asset (newest published version).
     const versionInfo = readJson<{ apkUrl?: string }>(ANDROID_VERSION_PATH, {});
-    res.redirect(302, versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/TeloDrive.apk`);
+    res.redirect(302, versionInfo.apkUrl || `${GITHUB_RELEASE_BASE}/${ANDROID_RELEASE_ASSET}`);
   });
 
   // --- Direct Windows installer (.exe) download & in-app update endpoints ---

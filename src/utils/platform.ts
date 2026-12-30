@@ -8,7 +8,7 @@ export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend-production-57c7
 // the newest published release, so website download links update automatically
 // whenever a new release is created.
 export const LATEST_RELEASE_BASE = 'https://github.com/jesminevine/Telodrive/releases/latest/download';
-export const ANDROID_APK_DOWNLOAD_URL = `${LATEST_RELEASE_BASE}/TeloDrive.apk`;
+export const ANDROID_APK_DOWNLOAD_URL = `${LATEST_RELEASE_BASE}/app-release.apk`;
 export const WINDOWS_INSTALLER_DOWNLOAD_URL = `${LATEST_RELEASE_BASE}/TeloDrive-Setup.exe`;
 export const APP_VERSION = '1.0.3';
 export const APP_VERSION_CODE = 33;
