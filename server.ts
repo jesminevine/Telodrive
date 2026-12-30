@@ -3072,6 +3072,12 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (req.method === 'HEAD' && (target === 'root' || target.type === 'folder')) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.status(200).end();
+      return;
+    }
+
     if ((req.method === 'GET' || req.method === 'HEAD') && target !== 'root' && target.type !== 'folder') {
       await streamItemWithRange(target, req, res, false);
       return;

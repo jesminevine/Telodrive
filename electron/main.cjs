@@ -14,7 +14,10 @@ const DEFAULT_SERVER_URL = 'https://telodrive-backend-production-57c7dd9f.up.rai
 // Old default backends that are no longer online. Saved settings pointing at
 // them are upgraded to the current default so existing installs don't get
 // stuck on a dead host.
-const LEGACY_SERVER_URLS = ['https://telodrive-backend.onrender.com'];
+const LEGACY_SERVER_URLS = [
+  'https://telodrive-backend.onrender.com',
+  'http://192.168.0.188:3000',
+];
 const START_HIDDEN = process.argv.includes('--hidden');
 
 let mainWindow = null;
@@ -446,8 +449,87 @@ function checkDriveMounted(letter) {
   });
 }
 
+function getFreeLoopbackPort() {
+  return new Promise((resolve) => {
+    const srv = http.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === 'object' ? addr.port : 5572;
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', () => resolve(5572));
+  });
+}
+
+// Pre-flight check against /dav/ BEFORE mounting so we never mount a broken
+// drive letter that freezes or crashes Windows File Explorer on open.
+function verifyWebDavAccess({ davUrl, user, pass }) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(`${davUrl.replace(/\/+$/, '')}/`);
+    } catch {
+      resolve({ ok: false, error: `Invalid server URL: ${davUrl}` });
+      return;
+    }
+    const client = parsed.protocol === 'https:' ? https : http;
+    const auth = Buffer.from(`${user}:${pass || ''}`, 'utf8').toString('base64');
+    const req = client.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: parsed.pathname || '/dav/',
+        method: 'PROPFIND',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          Depth: '0',
+        },
+        timeout: 6000,
+      },
+      (res) => {
+        res.resume();
+        const code = res.statusCode || 0;
+        if (code === 207 || code === 200) {
+          resolve({ ok: true });
+        } else if (code === 401 || code === 403) {
+          resolve({
+            ok: false,
+            error: 'Drive authentication failed (401). Sign in again or enter your vault password in Settings before mounting.',
+          });
+        } else {
+          resolve({
+            ok: false,
+            error: `TeloDrive WebDAV server returned HTTP ${code}. Make sure the server is running.`,
+          });
+        }
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({
+        ok: false,
+        error: 'Timed out connecting to TeloDrive WebDAV server. Drive was NOT mounted to prevent File Explorer from freezing.',
+      });
+    });
+    req.on('error', (err) => {
+      resolve({
+        ok: false,
+        error: `Could not reach TeloDrive server (${err.message}). Drive was NOT mounted.`,
+      });
+    });
+    req.end();
+  });
+}
+
 async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
   const davUrl = `${serverUrl}/dav`;
+
+  // Verify credentials & server reachability BEFORE creating the Windows drive letter.
+  const preflight = await verifyWebDavAccess({ davUrl, user, pass });
+  if (!preflight.ok) {
+    return { ok: false, letter, davUrl, error: preflight.error };
+  }
+
   // Obscure password using `rclone obscure`
   const obscuredPass = await new Promise((resolve, reject) => {
     execFile(rcloneExe, ['obscure', pass || ''], { windowsHide: true }, (err, stdout) => {
@@ -462,6 +544,8 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
   });
   stopRcloneMount();
 
+  rcloneRcPort = await getFreeLoopbackPort();
+
   const cacheDir = getRcloneCacheDir();
   try {
     fs.mkdirSync(cacheDir, { recursive: true });
@@ -469,6 +553,10 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
     // Ignore
   }
 
+  // Tuned specifically to prevent Windows File Explorer from lagging or crashing:
+  // - short timeouts + retries=1 so slow network calls fail fast instead of hanging Explorer
+  // - vfs-cache-mode full + read-chunk-size so thumbnails/headers don't hammer the server
+  // - dir-cache-time 2m + poll-interval 0 + attr-timeout 1m so browsing folders stays instant
   const args = [
     'mount',
     ':webdav:',
@@ -484,11 +572,29 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
     '--volname',
     'TeloDrive',
     '--vfs-cache-mode',
-    'writes',
+    'full',
+    '--vfs-read-chunk-size',
+    '4M',
+    '--vfs-read-chunk-size-limit',
+    '64M',
     '--cache-dir',
     cacheDir,
     '--dir-cache-time',
+    '2m',
+    '--attr-timeout',
+    '1m',
+    '--poll-interval',
+    '0',
+    '--contimeout',
+    '5s',
+    '--timeout',
     '15s',
+    '--retries',
+    '1',
+    '--low-level-retries',
+    '1',
+    '--no-checksum',
+    '--no-modtime',
     '--rc',
     '--rc-addr',
     `127.0.0.1:${rcloneRcPort}`,
@@ -499,7 +605,11 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
   const { spawn } = require('child_process');
   const child = spawn(rcloneExe, args, {
     windowsHide: true,
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let lastStderr = '';
+  child.stderr.on('data', (chunk) => {
+    lastStderr = (lastStderr + String(chunk)).slice(-400);
   });
   rcloneProc = child;
   rcloneMountedLetter = letter;
@@ -512,18 +622,21 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
     }
   });
 
-  // Wait briefly for the virtual drive letter to appear
+  // Wait briefly for the rclone RC API (non-blocking) to come up instead of blocking on fs.existsSync
   for (let i = 0; i < 15; i += 1) {
     await new Promise((r) => setTimeout(r, 300));
-    if (fs.existsSync(`${letter}:\\`)) {
+    if (!rcloneProc) break;
+    try {
+      await callRcloneRc('rc/noop', {});
       return {
         ok: true,
         letter,
         davUrl,
         message: `Mounted TeloDrive (${letter}:) under Devices and drives.`,
       };
+    } catch {
+      // Still starting
     }
-    if (!rcloneProc) break;
   }
 
   if (rcloneProc) {
@@ -531,14 +644,16 @@ async function mountViaRclone(rcloneExe, { letter, serverUrl, user, pass }) {
       ok: true,
       letter,
       davUrl,
-      message: `Mounting TeloDrive (${letter}:) in background...`,
+      message: `Mounted TeloDrive (${letter}:) in background.`,
     };
   }
   return {
     ok: false,
     letter,
     davUrl,
-    error: 'rclone mount exited early. Check that the TeloDrive server is running.',
+    error: lastStderr.trim()
+      ? `rclone mount exited: ${lastStderr.trim()}`
+      : 'rclone mount exited early. Check that WinFsp is installed and the TeloDrive server is running.',
   };
 }
 
