@@ -62,6 +62,7 @@ type UploaderApi = {
   verifyBrowser2FA?: (opts: {
     flowId: string;
     password: string;
+    onStatus?: (step: string) => void;
   }) => Promise<{ status: 'authorized'; sessionString: string }>;
 };
 
@@ -80,7 +81,7 @@ function loadUploaderScript(): Promise<UploaderApi> {
   if (!scriptPromise) {
     scriptPromise = new Promise<UploaderApi>((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = '/gramjs-uploader.js';
+      script.src = '/gramjs-uploader.js?v=1.0.3-2fa2';
       script.async = true;
       script.onload = () => {
         const api = getGlobalUploader();
@@ -149,7 +150,11 @@ export async function verifyBrowserPhoneCode(opts: { flowId: string; code: strin
   return api.verifyBrowserPhoneCode(opts);
 }
 
-export async function verifyBrowser2FA(opts: { flowId: string; password: string }) {
+export async function verifyBrowser2FA(opts: {
+  flowId: string;
+  password: string;
+  onStatus?: (step: string) => void;
+}) {
   const api = await loadUploaderScript();
   if (!api.verifyBrowser2FA) {
     throw new Error('Browser 2FA verify is unavailable in loaded uploader bundle.');

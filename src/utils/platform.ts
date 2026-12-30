@@ -259,6 +259,19 @@ export function resolveApiUrl(path: string): string {
     const base = getConfiguredServerUrl();
     return base ? `${base}${path}` : path;
   }
+  // Web browser: on localhost/127.0.0.1 always talk to the local API server first
+  // so a previously saved Railway URL in localStorage never hijacks local testing.
+  try {
+    if (typeof window !== 'undefined') {
+      const host = window.location?.hostname || '';
+      const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+      if (isLocalHost) {
+        return path;
+      }
+    }
+  } catch {
+    // fall through
+  }
   const configured = getConfiguredServerUrl();
   if (configured) return `${configured}${path}`;
   const envBase = getEnvApiBaseUrl();
@@ -311,8 +324,10 @@ export async function fetchApi(path: string, init?: RequestInit): Promise<Respon
   }
   const fallback = await fetch(`${DEFAULT_LAN_SERVER_URL}${path}`, init);
   try {
-    if ((fallback.headers.get('content-type') || '').includes('application/json')) {
-      // Remember the working backend so uploads and stream URLs use it too.
+    const host = typeof window !== 'undefined' ? window.location?.hostname || '' : '';
+    const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+    if (!isLocalHost && (fallback.headers.get('content-type') || '').includes('application/json')) {
+      // Remember the working backend on non-local hosts; never pin localhost to Railway.
       setConfiguredServerUrl(DEFAULT_LAN_SERVER_URL);
     }
   } catch {

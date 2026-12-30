@@ -204,6 +204,23 @@ function getClientDeviceInfo(platform?: TelegramClientPlatform): {
   return { deviceModel: 'TeloDrive Web', systemVersion: 'Web Browser', appVersion: '1.0.3' };
 }
 
+const NODE_DC_IPS: Record<number, string> = {
+  1: '149.154.175.53',
+  2: '149.154.167.51',
+  3: '149.154.175.100',
+  4: '149.154.167.91',
+  5: '91.108.56.121',
+};
+
+function createNodeStringSession(sessionString: string): StringSession {
+  const session = new StringSession(sessionString);
+  const addr = String(session.serverAddress || '').toLowerCase();
+  if (session.dcId && NODE_DC_IPS[session.dcId] && (addr.includes('web.telegram.org') || !addr)) {
+    session.setDC(session.dcId, NODE_DC_IPS[session.dcId], 443);
+  }
+  return session;
+}
+
 function createTempClient(
   apiId: number,
   apiHash: string,
@@ -212,7 +229,11 @@ function createTempClient(
   platform?: TelegramClientPlatform
 ): TelegramClient {
   const deviceInfo = getClientDeviceInfo(platform);
-  const client = new TelegramClient(new StringSession(sessionString), apiId, apiHash, {
+  const session =
+    sessionString && !useWSS
+      ? createNodeStringSession(sessionString)
+      : new StringSession(sessionString);
+  const client = new TelegramClient(session, apiId, apiHash, {
     connectionRetries: 3,
     retryDelay: 500,
     autoReconnect: false,
@@ -815,7 +836,9 @@ export async function finalizeClientSession(
   if (!cleanSession) {
     throw new Error('Missing Telegram session string.');
   }
-  const client = createTempClient(apiId, apiHash, cleanSession);
+  // Browser login sessions store *.web.telegram.org hostnames (which refuse TCP).
+  // Use native TCP with Telegram's official DC IPv4 address on Node.js.
+  const client = createTempClient(apiId, apiHash, cleanSession, false);
   try {
     await client.connect();
     const me = (await client.getMe()) as Api.User;
@@ -842,7 +865,7 @@ export async function finalizeClientSession(
 
 export async function logoutTelegramSession(cfg: StoredMtprotoConfig): Promise<boolean> {
   if (!cfg.apiId || !cfg.apiHash || !cfg.sessionString) return false;
-  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString);
+  const client = createTempClient(cfg.apiId, cfg.apiHash, cfg.sessionString, false);
   try {
     await client.connect();
     await client.invoke(new Api.auth.LogOut());

@@ -157,6 +157,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
   const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [twoFactorPassword, setTwoFactorPassword] = useState('');
+  const [twoFactorStep, setTwoFactorStep] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -383,9 +384,15 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
     e.preventDefault();
     if (!activeFlowId) return;
     setError(null);
+    setTwoFactorStep('');
     setSubmitting(true);
     try {
-      const res = await api.verifyAuthTelegram2FA(activeFlowId, twoFactorPassword);
+      const res = await api.verifyAuthTelegram2FA(
+        activeFlowId,
+        twoFactorPassword,
+        (step) => setTwoFactorStep(step)
+      );
+      setTwoFactorStep('Opening Drive...');
       await onTelegramAuthorized({
         isNewAccount: res.isNewAccount,
         needsChannelChoice: res.needsChannelChoice,
@@ -394,6 +401,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
       setError((err as Error).message);
     } finally {
       setSubmitting(false);
+      setTwoFactorStep('');
     }
   };
 
@@ -903,7 +911,7 @@ export const VaultLockScreen: React.FC<VaultLockScreenProps> = ({
                       disabled={submitting}
                       className="w-full py-2.5 px-4 rounded-full bg-[#1a73e8] hover:bg-[#1557b0] text-white text-sm font-semibold disabled:opacity-60"
                     >
-                      {submitting ? 'Signing in...' : 'Confirm & unlock'}
+                      {submitting ? twoFactorStep || 'Signing in...' : 'Confirm & unlock'}
                     </button>
                     <button
                       type="button"

@@ -271,22 +271,34 @@ export const api = {
     ),
 
   completeClientTelegramLogin: async (sessionString: string) => {
-    const res = await apiFetch<{
-      status: 'authorized';
-      token: string;
-      source: 'env' | 'claimed';
-      isNewAccount?: boolean;
-      needsChannelChoice?: boolean;
-      channelCheck?: TelegramChannelCheckResult;
-      account: TelegramAccountSummary;
-      telegram: TelegramPublicConfig;
-    }>('/api/auth/telegram/complete-client-login', {
-      method: 'POST',
-      body: JSON.stringify({ sessionString }),
-    });
-    setSessionToken(res.token);
-    addDeviceAccountId(res.account?.id);
-    return res;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 35000);
+    try {
+      const res = await apiFetch<{
+        status: 'authorized';
+        token: string;
+        source: 'env' | 'claimed';
+        isNewAccount?: boolean;
+        needsChannelChoice?: boolean;
+        channelCheck?: TelegramChannelCheckResult;
+        account: TelegramAccountSummary;
+        telegram: TelegramPublicConfig;
+      }>('/api/auth/telegram/complete-client-login', {
+        method: 'POST',
+        body: JSON.stringify({ sessionString }),
+        signal: controller.signal,
+      });
+      setSessionToken(res.token);
+      addDeviceAccountId(res.account?.id);
+      return res;
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        throw new Error('Server took too long finishing sign-in. Please try again.');
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
   },
 
   startAuthTelegramQr: async () => {
@@ -430,12 +442,18 @@ export const api = {
     return res;
   },
 
-  verifyAuthTelegram2FA: async (flowId: string, password: string) => {
+  verifyAuthTelegram2FA: async (
+    flowId: string,
+    password: string,
+    onStatus?: (step: string) => void
+  ) => {
     if (flowId.startsWith('bf_')) {
       const { verifyBrowser2FA } = await import('../utils/directBrowserUpload');
-      const verified = await verifyBrowser2FA({ flowId, password });
+      const verified = await verifyBrowser2FA({ flowId, password, onStatus });
+      onStatus?.('Finishing sign-in (4/4)...');
       return api.completeClientTelegramLogin(verified.sessionString);
     }
+    onStatus?.('Verifying with server...');
     const res = await apiFetch<{
       status: 'authorized';
       token: string;

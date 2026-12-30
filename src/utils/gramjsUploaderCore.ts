@@ -242,6 +242,7 @@ type TelegramLib = {
   generateRandomBytes: typeof import('telegram/Helpers').generateRandomBytes;
   readBigIntFromBuffer: typeof import('telegram/Helpers').readBigIntFromBuffer;
   returnBigInt: typeof import('telegram/Helpers').returnBigInt;
+  computeCheck: typeof import('telegram/Password').computeCheck;
 };
 
 let telegramLibPromise: Promise<TelegramLib> | null = null;
@@ -252,13 +253,15 @@ async function loadTelegram(): Promise<TelegramLib> {
       import('telegram'),
       import('telegram/Helpers'),
       import('telegram/sessions'),
-    ]).then(([tg, helpers, sessions]) => ({
+      import('telegram/Password'),
+    ]).then(([tg, helpers, sessions, passwordMod]) => ({
       Api: tg.Api,
       TelegramClient: tg.TelegramClient,
       StringSession: sessions.StringSession,
       generateRandomBytes: helpers.generateRandomBytes,
       readBigIntFromBuffer: helpers.readBigIntFromBuffer,
       returnBigInt: helpers.returnBigInt,
+      computeCheck: passwordMod.computeCheck,
     }));
   }
   return telegramLibPromise;
@@ -939,34 +942,69 @@ export async function verifyBrowserPhoneCode(opts: {
 export async function verifyBrowser2FA(opts: {
   flowId: string;
   password: string;
+  onStatus?: (step: string) => void;
 }): Promise<{ status: 'authorized'; sessionString: string }> {
   cleanupBrowserAuthFlows();
   const flow = browserAuthFlows.get(opts.flowId);
   if (!flow) {
     throw new Error('Login session expired. Start sign-in again.');
   }
-  const client = flow.client as unknown as {
-    signInWithPassword: (
-      creds: { apiId: number; apiHash: string },
-      params: { password: () => Promise<string>; onError: (err: Error) => void }
-    ) => Promise<unknown>;
-    session: { save: () => unknown };
-    disconnect: () => Promise<void>;
-  };
-  let lastErr: Error | null = null;
-  await client.signInWithPassword(
-    { apiId: flow.apiId, apiHash: flow.apiHash },
-    {
-      password: async () => opts.password,
-      onError: (err: Error) => {
-        lastErr = err;
-      },
-    }
+  if (!opts.password) {
+    throw new Error('Enter your Telegram two-step verification password.');
+  }
+
+  opts.onStatus?.('Loading Telegram (1/4)...');
+  console.info('[TeloDrive 2FA] Loading Telegram library...');
+  const lib = await loadTelegram();
+  const GlobalBuffer = (globalThis as unknown as { Buffer: typeof Buffer }).Buffer || Buffer;
+
+  opts.onStatus?.('Getting 2FA info (1/4)...');
+  console.info('[TeloDrive 2FA] Requesting password parameters...');
+  const passwordInfo = await withTimeout(
+    flow.client.invoke(new lib.Api.account.GetPassword()),
+    15000,
+    'Getting Telegram 2FA parameters'
   );
-  if (lastErr) throw lastErr;
-  const sessionString = String(client.session.save());
+
+  opts.onStatus?.('Computing key (2/4)...');
+  console.info('[TeloDrive 2FA] Computing SRP check...');
+  const rawCheck = await withTimeout(
+    lib.computeCheck(passwordInfo, opts.password),
+    15000,
+    'Computing Telegram 2FA password check'
+  );
+
+  // Normalize SRP buffers with globalThis.Buffer so GramJS's Buffer.isBuffer() passes.
+  const passwordCheck = new lib.Api.InputCheckPasswordSRP({
+    srpId: rawCheck.srpId,
+    A: GlobalBuffer.from(rawCheck.A),
+    M1: GlobalBuffer.from(rawCheck.M1),
+  });
+
+  opts.onStatus?.('Verifying with Telegram (3/4)...');
+  console.info('[TeloDrive 2FA] Verifying password with Telegram...');
+  try {
+    await withTimeout(
+      flow.client.invoke(new lib.Api.auth.CheckPassword({ password: passwordCheck })),
+      15000,
+      'Verifying Telegram 2FA password'
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    console.warn('[TeloDrive 2FA] CheckPassword error:', msg);
+    if (/PASSWORD_HASH_INVALID/i.test(msg)) {
+      throw new Error(
+        'Incorrect Telegram 2FA password. Enter the Two-Step Verification password set inside Telegram (Settings → Privacy and Security → Two-Step Verification).'
+      );
+    }
+    throw err;
+  }
+
+  opts.onStatus?.('Finishing sign-in (4/4)...');
+  console.info('[TeloDrive 2FA] Authorized, saving session...');
+  const sessionString = String(flow.client.session.save());
   browserAuthFlows.delete(opts.flowId);
-  await client.disconnect().catch(() => {});
+  await flow.client.disconnect().catch(() => {});
   return { status: 'authorized', sessionString };
 }
 
