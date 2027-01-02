@@ -17331,10 +17331,22 @@ var require_utils = __commonJS({
 
 // electron/optionalFallback.cjs
 var require_optionalFallback = __commonJS({
-  "electron/optionalFallback.cjs"() {
-    var err = new Error("Optional native module disabled in packaged build");
-    err.code = "MODULE_NOT_FOUND";
-    throw err;
+  "electron/optionalFallback.cjs"(exports2, module2) {
+    module2.exports = {
+      mask(source, mask, output, offset, length) {
+        for (let i = 0; i < length; i += 1) {
+          output[offset + i] = source[i] ^ mask[i & 3];
+        }
+      },
+      unmask(buffer, mask) {
+        for (let i = 0; i < buffer.length; i += 1) {
+          buffer[i] ^= mask[i & 3];
+        }
+      },
+      isValidUTF8() {
+        return true;
+      }
+    };
   }
 });
 

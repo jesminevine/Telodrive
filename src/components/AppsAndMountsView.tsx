@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FolderSync, Laptop, Smartphone } from 'lucide-react';
+import { Download, ExternalLink, FolderSync, Laptop, Smartphone } from 'lucide-react';
 import type { AuthStatus } from '../types/drive';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { fetchApi, resolveApiUrl } from '../utils/platform';
@@ -185,10 +185,19 @@ export const AppsAndMountsView: React.FC<AppsAndMountsViewProps> = ({ onNotify }
             >
               <Download className="w-4 h-4" />
               <span>
-                Download APK{apkStatus.sizeBytes ? ` (${formatApkSize(apkStatus.sizeBytes)})` : ''}
+                Direct APK (GitHub){apkStatus.sizeBytes ? ` (${formatApkSize(apkStatus.sizeBytes)})` : ''}
               </span>
             </a>
           )}
+          <a
+            href="https://telodrive.en.uptodown.com/android"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
+          >
+            <ExternalLink className="w-4 h-4" />
+            <span>Uptodown Store</span>
+          </a>
           {isInstallable && !isInstalled && (
             <button
               type="button"

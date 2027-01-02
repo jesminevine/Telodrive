@@ -437,7 +437,16 @@ export const AppsPage: React.FC<PageCallbacks> = ({ onOpenSignIn }) => (
               className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
-              <span>Download Android App (.apk)</span>
+              <span>Android APK (GitHub)</span>
+            </a>
+            <a
+              href="https://telodrive.en.uptodown.com/android"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors whitespace-nowrap"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>Uptodown Store</span>
             </a>
             <button
               type="button"

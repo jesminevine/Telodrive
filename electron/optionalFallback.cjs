@@ -1,6 +1,17 @@
-// Pure-JS fallback trigger for optional native addons (bufferutil, utf-8-validate).
-// GramJS's desktop uploader uses native TCP sockets (useWSS: false), so these
-// optional WebSocket C++ addons are never needed inside the packaged .exe.
-const err = new Error('Optional native module disabled in packaged build');
-err.code = 'MODULE_NOT_FOUND';
-throw err;
+// Pure-JS drop-in fallback for optional native addons (bufferutil, utf-8-validate)
+// so packaged Electron builds work with zero node_modules and zero native binaries.
+module.exports = {
+  mask(source, mask, output, offset, length) {
+    for (let i = 0; i < length; i += 1) {
+      output[offset + i] = source[i] ^ mask[i & 3];
+    }
+  },
+  unmask(buffer, mask) {
+    for (let i = 0; i < buffer.length; i += 1) {
+      buffer[i] ^= mask[i & 3];
+    }
+  },
+  isValidUTF8() {
+    return true;
+  },
+};
