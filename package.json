@@ -10,7 +10,7 @@
     "dev": "npm run build:gramjs && tsx server.ts",
     "build": "npm run build:gramjs && vite build",
     "build:gramjs": "node scripts/build-gramjs-uploader.mjs",
-    "build:uploader": "esbuild electron/directUploader.mjs --bundle --platform=node --format=cjs --outfile=electron/directUploader.bundle.cjs --external:bufferutil --external:utf-8-validate --external:electron",
+    "build:uploader": "node scripts/build-electron-uploader.mjs",
     "build:win": "npm run build:uploader && vite build && electron-builder --win --x64",
     "start": "node server.ts",
     "preview": "vite preview",

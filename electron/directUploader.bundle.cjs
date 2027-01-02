@@ -17329,10 +17329,19 @@ var require_utils = __commonJS({
   }
 });
 
+// electron/optionalFallback.cjs
+var require_optionalFallback = __commonJS({
+  "electron/optionalFallback.cjs"() {
+    var err = new Error("Optional native module disabled in packaged build");
+    err.code = "MODULE_NOT_FOUND";
+    throw err;
+  }
+});
+
 // node_modules/websocket/lib/WebSocketFrame.js
 var require_WebSocketFrame = __commonJS({
   "node_modules/websocket/lib/WebSocketFrame.js"(exports2, module2) {
-    var bufferUtil = require("bufferutil");
+    var bufferUtil = require_optionalFallback();
     var bufferAllocUnsafe = require_utils().bufferAllocUnsafe;
     var DECODE_HEADER = 1;
     var WAITING_FOR_16_BIT_LENGTH = 2;
@@ -17689,7 +17698,7 @@ var require_WebSocketConnection = __commonJS({
     var EventEmitter = require("events").EventEmitter;
     var WebSocketFrame = require_WebSocketFrame();
     var BufferList = require_FastBufferList();
-    var isValidUTF8 = require("utf-8-validate");
+    var isValidUTF8 = require_optionalFallback();
     var bufferAllocUnsafe = utils.bufferAllocUnsafe;
     var bufferFromString = utils.bufferFromString;
     var STATE_OPEN = "open";
