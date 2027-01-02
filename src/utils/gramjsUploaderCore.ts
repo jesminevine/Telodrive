@@ -20,6 +20,7 @@ const NUM_CONNECTIONS = 8; // 8 independent WSS MTProto sockets for higher paral
 const IN_FLIGHT_PER_CONNECTION = 4;
 
 const poolCache = new Map<string, TelegramClientType[]>();
+const poolConnecting = new Map<string, Promise<TelegramClientType[]>>();
 
 // Cache the resolved InputPeer per channel so chunks 2..N don't repeat the
 // (relatively slow) getDialogs resolution over the browser WebSocket.
@@ -334,43 +335,49 @@ async function getClientPool(
   sessionString: string
 ): Promise<TelegramClientType[]> {
   const key = `${apiId}:${sessionString.slice(-20)}`;
-  let pool = poolCache.get(key);
-  if (pool && pool.length > 0 && pool.every((c) => c.connected)) {
-    return pool;
-  }
-  if (pool) {
-    poolCache.delete(key);
-    await Promise.all(
-      pool.map(async (c) => {
-        try {
-          await c.disconnect();
-        } catch {
-          // Ignore
-        }
-      })
-    );
-  }
-  // Connect sockets in parallel with a bounded timeout so we never hang at 0 B.
-  const results = await Promise.allSettled(
-    Array.from({ length: NUM_CONNECTIONS }, () =>
-      createWssClient(lib, apiId, apiHash, sessionString)
-    )
-  );
-  const created: TelegramClientType[] = [];
-  let firstErr: unknown = null;
-  for (const r of results) {
-    if (r.status === 'fulfilled') {
-      created.push(r.value);
-    } else if (!firstErr) {
-      firstErr = r.reason;
+  const existing = poolCache.get(key);
+  if (existing) {
+    const alive = existing.filter((c) => c.connected);
+    if (alive.length > 0) {
+      if (alive.length !== existing.length) {
+        poolCache.set(key, alive);
+      }
+      return alive;
     }
+    poolCache.delete(key);
   }
-  if (created.length === 0) {
-    throw firstErr || new Error('Could not connect to Telegram over WSS');
-  }
-  pool = created;
-  poolCache.set(key, pool);
-  return pool;
+
+  // Single-flight: when 50+ files start uploading together, wait for the same
+  // 8-socket pool instead of opening 50 x 8 = 400 WebSockets.
+  const inflight = poolConnecting.get(key);
+  if (inflight) return inflight;
+
+  const connectPromise = (async () => {
+    const results = await Promise.allSettled(
+      Array.from({ length: NUM_CONNECTIONS }, () =>
+        createWssClient(lib, apiId, apiHash, sessionString)
+      )
+    );
+    const created: TelegramClientType[] = [];
+    let firstErr: unknown = null;
+    for (const r of results) {
+      if (r.status === 'fulfilled') {
+        created.push(r.value);
+      } else if (!firstErr) {
+        firstErr = r.reason;
+      }
+    }
+    if (created.length === 0) {
+      throw firstErr || new Error('Could not connect to Telegram over WSS');
+    }
+    poolCache.set(key, created);
+    return created;
+  })().finally(() => {
+    poolConnecting.delete(key);
+  });
+
+  poolConnecting.set(key, connectPromise);
+  return connectPromise;
 }
 
 async function computeSha256Prefix(bytes: Uint8Array): Promise<string> {
@@ -645,16 +652,14 @@ export async function directBrowserUploadChunk(opts: {
       sha256,
     };
   } catch (err) {
-    poolCache.delete(key);
-    await Promise.all(
-      clients.map(async (c) => {
-        try {
-          await c.disconnect();
-        } catch {
-          // Ignore
-        }
-      })
-    );
+    // Only drop dead sockets — NEVER tear down the shared pool while other
+    // images in a bulk upload are still actively transferring on those sockets.
+    const alive = clients.filter((c) => c.connected);
+    if (alive.length === 0) {
+      poolCache.delete(key);
+    } else if (alive.length < clients.length) {
+      poolCache.set(key, alive);
+    }
     throw err;
   }
 }
@@ -669,12 +674,12 @@ export type BrowserAuthPlatform = 'web' | 'android' | 'windows';
 
 function getBrowserDeviceInfo(platform?: BrowserAuthPlatform) {
   if (platform === 'android') {
-    return { deviceModel: 'TeloDrive Android', systemVersion: 'Android', appVersion: '1.0.3' };
+    return { deviceModel: 'TeloDrive Android', systemVersion: 'Android', appVersion: '1.0.4' };
   }
   if (platform === 'windows') {
-    return { deviceModel: 'TeloDrive Windows', systemVersion: 'Windows', appVersion: '1.0.3' };
+    return { deviceModel: 'TeloDrive Windows', systemVersion: 'Windows', appVersion: '1.0.4' };
   }
-  return { deviceModel: 'TeloDrive Web', systemVersion: 'Web Browser', appVersion: '1.0.3' };
+  return { deviceModel: 'TeloDrive Web', systemVersion: 'Web Browser', appVersion: '1.0.4' };
 }
 
 type BrowserPendingFlow = {

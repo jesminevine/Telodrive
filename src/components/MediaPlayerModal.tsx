@@ -78,7 +78,34 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   const [zoom, setZoom] = useState(1);
   const [busyOffline, setBusyOffline] = useState(false);
   const [mobileControls, setMobileControls] = useState(true);
+  const [buffering, setBuffering] = useState(false);
+  const [bufferedPct, setBufferedPct] = useState(0);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? (window.matchMedia?.('(min-width: 768px)').matches ?? false)
+      : true
+  );
   const hideControlsTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopViewport(e.matches);
+    setIsDesktopViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const updateBuffered = (el: HTMLVideoElement | null) => {
+    if (!el || !el.duration || el.buffered.length === 0) return;
+    try {
+      const end = el.buffered.end(el.buffered.length - 1);
+      setBufferedPct(Math.min(100, (end / el.duration) * 100));
+    } catch {
+      // Ignore empty ranges
+    }
+  };
 
   const isVideo = item.type === 'video';
   const isAudio = item.type === 'audio';
@@ -282,15 +309,22 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
   };
 
   if (isVideo && sourceUrl && !loading && !error) {
-    const pct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
-    return (
-      <>
-        {/* Exact Google Drive-style Mobile Video Player (< md) */}
+    const displayTime = scrubTime !== null ? scrubTime : currentTime;
+    const pct = duration > 0 ? Math.min(100, (displayTime / duration) * 100) : 0;
+    const commitSeek = (next: number) => {
+      const el = getActiveVideoEl();
+      setCurrentTime(next);
+      setScrubTime(null);
+      if (el) el.currentTime = next;
+    };
+    if (!isDesktopViewport) {
+      return (
+        /* Exact Google Drive-style Mobile Video Player (< md) */
         <div
           role="dialog"
           aria-modal="true"
           aria-label={`Play ${item.name}`}
-          className="md:hidden fixed inset-0 z-50 bg-[#121316] text-white flex flex-col justify-between select-none"
+          className="fixed inset-0 z-50 bg-[#121316] text-white flex flex-col justify-between select-none"
         >
           {/* Top Bar */}
           <div className="flex items-center justify-between gap-2 px-3 py-3">
@@ -338,23 +372,39 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
               src={sourceUrl}
               poster={item.thumbnailUrl || undefined}
               playsInline
-              preload="metadata"
+              preload="auto"
               onPlay={() => {
                 setPlaying(true);
                 setMobileControls(true);
               }}
+              onPlaying={() => setBuffering(false)}
+              onWaiting={() => setBuffering(true)}
+              onCanPlay={() => setBuffering(false)}
+              onProgress={(e) => updateBuffered(e.currentTarget)}
               onPause={() => {
                 setPlaying(false);
                 setMobileControls(true);
               }}
-              onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || item.durationSec || 0)}
+              onTimeUpdate={(e) => {
+                if (scrubTime === null) setCurrentTime(e.currentTarget.currentTime);
+                updateBuffered(e.currentTarget);
+              }}
+              onLoadedMetadata={(e) => {
+                setDuration(e.currentTarget.duration || item.durationSec || 0);
+                updateBuffered(e.currentTarget);
+              }}
               onEnded={() => {
                 setPlaying(false);
                 setMobileControls(true);
               }}
-              className="w-full max-h-full bg-black object-contain"
+              className="w-full max-h-full bg-black object-contain transform-gpu"
             />
+
+            {buffering && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="w-12 h-12 rounded-full border-4 border-white/25 border-t-white animate-spin" />
+              </div>
+            )}
 
             {(mobileControls || !playing) && (
               <div
@@ -449,11 +499,18 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
 
             <div className="space-y-2">
               <div className="text-sm font-medium tabular-nums text-white">
-                {formatDuration(currentTime)} <span className="text-[#9aa0a6]">/ {formatDuration(duration)}</span>
+                {formatDuration(displayTime)} <span className="text-[#9aa0a6]">/ {formatDuration(duration)}</span>
               </div>
               <div className="relative h-7 flex items-center">
-                <div className="w-full h-1 rounded-full bg-white/30 overflow-hidden">
-                  <div className="h-full bg-white" style={{ width: `${pct}%` }} />
+                <div className="relative w-full h-1 rounded-full bg-white/25 overflow-hidden">
+                  <div
+                    className="absolute inset-y-0 left-0 bg-white/40 transition-[width] duration-200"
+                    style={{ width: `${bufferedPct}%` }}
+                  />
+                  <div
+                    className="absolute inset-y-0 left-0 bg-white"
+                    style={{ width: `${pct}%` }}
+                  />
                 </div>
                 <div
                   className="absolute w-1 h-6 rounded-full bg-white shadow pointer-events-none -translate-x-1/2"
@@ -465,25 +522,29 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                   min={0}
                   max={duration || 1}
                   step={0.1}
-                  value={Math.min(currentTime, duration || 1)}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    setCurrentTime(next);
-                    if (videoRef.current) videoRef.current.currentTime = next;
+                  value={Math.min(displayTime, duration || 1)}
+                  onChange={(e) => setScrubTime(Number(e.target.value))}
+                  onPointerUp={(e) => commitSeek(Number(e.currentTarget.value))}
+                  onTouchEnd={() => {
+                    if (scrubTime !== null) commitSeek(scrubTime);
                   }}
+                  onKeyUp={(e) => commitSeek(Number(e.currentTarget.value))}
                   className="absolute inset-0 w-full opacity-0 cursor-pointer"
                 />
               </div>
             </div>
           </div>
         </div>
+      );
+    }
 
-        {/* Desktop Google Drive Material 3 Video Player (>= md) */}
+    return (
+        /* Desktop Google Drive Material 3 Video Player (>= md) */
         <div
           role="dialog"
           aria-modal="true"
           aria-label={`Preview ${item.name}`}
-          className="hidden md:flex fixed inset-0 z-50 flex-col bg-black/90 text-[#e3e3e3] backdrop-blur-sm select-none"
+          className="fixed inset-0 z-50 flex flex-col bg-black/90 text-[#e3e3e3] backdrop-blur-sm select-none"
         >
           {/* Top Bar */}
           <div className="flex items-center justify-between gap-4 px-5 py-3.5 shrink-0">
@@ -556,24 +617,44 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                   src={sourceUrl}
                   poster={item.thumbnailUrl || undefined}
                   playsInline
-                  preload="metadata"
+                  preload="auto"
                   onClick={togglePlay}
                   onPlay={() => setPlaying(true)}
+                  onPlaying={() => setBuffering(false)}
+                  onWaiting={() => setBuffering(true)}
+                  onCanPlay={() => setBuffering(false)}
+                  onProgress={(e) => updateBuffered(e.currentTarget)}
                   onPause={() => setPlaying(false)}
-                  onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                  onLoadedMetadata={(e) =>
-                    setDuration(e.currentTarget.duration || item.durationSec || 0)
-                  }
+                  onTimeUpdate={(e) => {
+                    if (scrubTime === null) setCurrentTime(e.currentTarget.currentTime);
+                    updateBuffered(e.currentTarget);
+                  }}
+                  onLoadedMetadata={(e) => {
+                    setDuration(e.currentTarget.duration || item.durationSec || 0);
+                    updateBuffered(e.currentTarget);
+                  }}
                   onEnded={() => setPlaying(false)}
-                  className="w-full max-h-[68vh] bg-black object-contain cursor-pointer"
+                  className="w-full max-h-[68vh] bg-black object-contain cursor-pointer transform-gpu"
                 />
+                {buffering && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="w-12 h-12 rounded-full border-4 border-white/25 border-t-white animate-spin" />
+                  </div>
+                )}
               </div>
 
               {/* Seek Bar with Google Drive Vertical Pill Thumb */}
               <div className="w-full max-w-4xl px-2">
                 <div className="relative h-7 flex items-center">
-                  <div className="w-full h-1 rounded-full bg-white/25 overflow-hidden">
-                    <div className="h-full bg-white" style={{ width: `${pct}%` }} />
+                  <div className="relative w-full h-1 rounded-full bg-white/25 overflow-hidden">
+                    <div
+                      className="absolute inset-y-0 left-0 bg-white/40 transition-[width] duration-200"
+                      style={{ width: `${bufferedPct}%` }}
+                    />
+                    <div
+                      className="absolute inset-y-0 left-0 bg-white"
+                      style={{ width: `${pct}%` }}
+                    />
                   </div>
                   <div
                     className="absolute w-1 h-5 rounded-full bg-white shadow pointer-events-none -translate-x-1/2"
@@ -585,12 +666,10 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     min={0}
                     max={duration || 1}
                     step={0.1}
-                    value={Math.min(currentTime, duration || 1)}
-                    onChange={(e) => {
-                      const next = Number(e.target.value);
-                      setCurrentTime(next);
-                      if (desktopVideoRef.current) desktopVideoRef.current.currentTime = next;
-                    }}
+                    value={Math.min(displayTime, duration || 1)}
+                    onChange={(e) => setScrubTime(Number(e.target.value))}
+                    onPointerUp={(e) => commitSeek(Number(e.currentTarget.value))}
+                    onKeyUp={(e) => commitSeek(Number(e.currentTarget.value))}
                     className="absolute inset-0 w-full opacity-0 cursor-pointer"
                   />
                 </div>
@@ -641,7 +720,7 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
                     </span>
                   </button>
                   <span className="text-xs font-medium tabular-nums pl-1 pr-1 text-[#e3e3e3]">
-                    {formatDuration(currentTime)}{' '}
+                    {formatDuration(displayTime)}{' '}
                     <span className="text-[#9aa0a6]">/ {formatDuration(duration)}</span>
                   </span>
                 </div>
@@ -699,7 +778,6 @@ export const MediaPlayerModal: React.FC<MediaPlayerModalProps> = ({
             </div>
           </div>
         </div>
-      </>
     );
   }
 

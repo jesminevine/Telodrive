@@ -714,13 +714,19 @@ export default function App() {
         encryptUploads?: boolean;
       } | null = null;
       if (init.storageBackend === 'telegram_mtproto') {
-        try {
-          const ds = await api.getDirectSession();
-          if (ds.enabled && !ds.encryptUploads && ds.apiId && ds.apiHash && ds.sessionString && ds.channelId) {
-            directSession = ds;
+        for (let dsAttempt = 0; dsAttempt < 3; dsAttempt += 1) {
+          try {
+            const ds = await api.getDirectSession();
+            if (ds.enabled && !ds.encryptUploads && ds.apiId && ds.apiHash && ds.sessionString && ds.channelId) {
+              directSession = ds;
+              break;
+            }
+            if (ds.encryptUploads) break;
+          } catch {
+            if (dsAttempt < 2) {
+              await new Promise((r) => setTimeout(r, 400 * (dsAttempt + 1)));
+            }
           }
-        } catch {
-          // Fallback to server relay
         }
       }
 
@@ -905,16 +911,10 @@ export default function App() {
             );
           }
         } else {
-          // Try direct browser upload first: chunks go browser -> Telegram over
-          // WebSocket, so no bytes (and no bandwidth quota) pass through the
-          // TeloDrive server. On the first failure switch to the server relay
-          // for the remaining chunks.
+          // Direct-only mode: every file uploads straight to Telegram over WSS
+          // (no bytes through the server relay). Retry transient errors up to 4
+          // times with backoff instead of silently dropping to Relay.
           const directAvailable = useDirectBrowser && directSession;
-          // Start of the chunk range that still needs the server relay. When
-          // direct is available we start at 0 and advance as chunks succeed;
-          // if direct is unavailable the whole file goes through the relay.
-          let relayStartChunk: number | null = 0;
-          let fallbackWarned = false;
 
           if (directAvailable && directSession) {
             for (let i = 0; i < init.totalChunks; i += 1) {
@@ -933,56 +933,50 @@ export default function App() {
               );
               let directRes: { ok: true; telegramMessageId: number; size: number; sha256: string } | null = null;
               let directErr: unknown = null;
-              try {
-                const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
-                // Retry a single failed chunk once before falling back to the slow server relay.
-                for (let attempt = 0; attempt < 2; attempt += 1) {
-                  if (controller.signal.aborted) {
-                    throw new DOMException('Cancelled', 'AbortError');
-                  }
-                  try {
-                    directRes = await directBrowserUploadChunk({
-                      apiId: directSession.apiId!,
-                      apiHash: directSession.apiHash!,
-                      sessionString: directSession.sessionString!,
-                      channelId: directSession.channelId!,
-                      channelAccessHash: directSession.channelAccessHash || undefined,
-                      fileName: file.name,
-                      chunkIndex: i,
-                      totalChunks: init.totalChunks,
-                      blob: blobSlice,
-                      signal: controller.signal,
-                      onProgress: (chunkBytesDone) => {
-                        bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
-                        emitProgressThrottled(Math.min(init.totalChunks, completedChunks + 1), true);
-                      },
-                    });
-                    directErr = null;
-                    break;
-                  } catch (attemptErr) {
-                    directErr = attemptErr;
-                    if ((attemptErr as Error)?.name === 'AbortError') throw attemptErr;
-                    if (attempt === 0) {
-                      await new Promise((r) => setTimeout(r, 600));
-                    }
+              const { directBrowserUploadChunk } = await import('./utils/directBrowserUpload');
+              for (let attempt = 0; attempt < 4; attempt += 1) {
+                if (controller.signal.aborted) {
+                  throw new DOMException('Cancelled', 'AbortError');
+                }
+                try {
+                  directRes = await directBrowserUploadChunk({
+                    apiId: directSession.apiId!,
+                    apiHash: directSession.apiHash!,
+                    sessionString: directSession.sessionString!,
+                    channelId: directSession.channelId!,
+                    channelAccessHash: directSession.channelAccessHash || undefined,
+                    fileName: file.name,
+                    chunkIndex: i,
+                    totalChunks: init.totalChunks,
+                    blob: blobSlice,
+                    signal: controller.signal,
+                    onProgress: (chunkBytesDone) => {
+                      bytesByChunk.set(i, Math.min(blobSlice.size, chunkBytesDone));
+                      emitProgressThrottled(Math.min(init.totalChunks, completedChunks + 1), true);
+                    },
+                  });
+                  directErr = null;
+                  break;
+                } catch (attemptErr) {
+                  directErr = attemptErr;
+                  if ((attemptErr as Error)?.name === 'AbortError') throw attemptErr;
+                  const waitSec =
+                    attemptErr && typeof (attemptErr as { seconds?: number }).seconds === 'number'
+                      ? (attemptErr as { seconds: number }).seconds
+                      : 0;
+                  if (attempt < 3) {
+                    await new Promise((r) =>
+                      setTimeout(r, waitSec > 0 ? waitSec * 1000 : 800 * (attempt + 1))
+                    );
                   }
                 }
-                if (directErr || !directRes) throw directErr || new Error('Direct upload returned empty response');
-              } catch (err) {
-                if ((err as Error)?.name === 'AbortError') throw err;
-                console.warn('Direct browser upload failed, switching to server relay:', err);
-                if (!fallbackWarned) {
-                  fallbackWarned = true;
-                  const msg =
-                    err instanceof Error ? err.message : String(err || 'unknown error');
-                  notify(`Direct upload failed (${msg.slice(0, 140)}) - using server relay.`, 'error');
-                }
-                relayStartChunk = i;
-                break;
+              }
+              if (directErr || !directRes) {
+                throw directErr || new Error('Direct Telegram upload failed after retries.');
               }
 
               // Register the already-uploaded Telegram chunk separately with retries
-              // so a transient metadata POST hiccup never re-uploads the whole chunk via Relay.
+              // so a transient metadata POST hiccup never loses the chunk.
               let regErr: unknown = null;
               for (let regAttempt = 0; regAttempt < 3; regAttempt += 1) {
                 try {
@@ -1008,13 +1002,10 @@ export default function App() {
                 Math.min(init.totalChunks, completedChunks),
                 completedChunks < init.totalChunks
               );
-              relayStartChunk = i + 1;
             }
-          }
-
-          if (relayStartChunk !== null && relayStartChunk < init.totalChunks) {
-            if (fallbackWarned) setTransport('relay');
-            await runRelayPipeline(relayStartChunk);
+          } else {
+            // Relay is only used when encryption is enabled or no Telegram MTProto session exists.
+            await runRelayPipeline(0);
           }
         }
         ensureNotAborted();
@@ -1067,8 +1058,20 @@ export default function App() {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
     const parentTarget = section === 'drive' ? currentFolderId : null;
-    for (const file of files) {
-      void uploadSingleFile(file, parentTarget);
+    // Limit concurrent file uploads (3 at a time) so uploading 50+ images
+    // keeps all transfers 100% Direct over the shared 8-socket pool cleanly.
+    const MAX_CONCURRENT_FILES = 3;
+    let nextIdx = 0;
+    const runWorker = async () => {
+      while (nextIdx < files.length) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        await uploadSingleFile(files[idx], parentTarget);
+      }
+    };
+    const workerCount = Math.min(MAX_CONCURRENT_FILES, files.length);
+    for (let w = 0; w < workerCount; w += 1) {
+      void runWorker();
     }
   };
 
@@ -1717,7 +1720,7 @@ export default function App() {
           telegram={authStatus.telegram}
           initialStep={linkTelegramState.step}
           onClose={() => setLinkTelegramState((prev) => ({ ...prev, open: false }))}
-          onUpdated={({ telegram: updatedTg, items: updatedItems, stats: updatedStats }) => {
+          onUpdated={({ telegram: updatedTg, items: updatedItems, stats: updatedStats, accountChanged }) => {
             setAuthStatus((prev) =>
               prev
                 ? {
@@ -1729,6 +1732,14 @@ export default function App() {
             );
             if (updatedItems) {
               setItems(updatedItems);
+            }
+            if (accountChanged) {
+              setCurrentFolderId(null);
+              setSelectedIds(new Set());
+              if (!updatedItems) {
+                void loadDrive();
+              }
+              void refreshSavedAccounts();
             }
           }}
           onNotify={notify}

@@ -819,17 +819,24 @@ export const api = {
       body: JSON.stringify(creds || {}),
     }),
 
-  pollTelegramQrStatus: (flowId: string) =>
-    apiFetch<
+  pollTelegramQrStatus: async (flowId: string) => {
+    const res = await apiFetch<
       | { status: 'waiting'; qrDataUrl?: string; expiresAt: number }
       | { status: 'needs_2fa'; flowId: string }
       | {
           status: 'authorized';
+          token?: string;
           account: TelegramAccountSummary;
           channelCheck: TelegramChannelCheckResult;
           telegram: TelegramPublicConfig;
         }
-    >(`/api/telegram/auth/qr/status/${encodeURIComponent(flowId)}`),
+    >(`/api/telegram/auth/qr/status/${encodeURIComponent(flowId)}`);
+    if (res.status === 'authorized') {
+      if (res.token) setSessionToken(res.token);
+      addDeviceAccountId(res.account?.id);
+    }
+    return res;
+  },
 
   sendTelegramPhoneCode: (payload: {
     phoneNumber: string;
@@ -846,11 +853,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  verifyTelegramPhoneCode: (flowId: string, code: string) =>
-    apiFetch<
+  verifyTelegramPhoneCode: async (flowId: string, code: string) => {
+    const res = await apiFetch<
       | { status: 'needs_2fa'; flowId: string }
       | {
           status: 'authorized';
+          token?: string;
           account: TelegramAccountSummary;
           channelCheck: TelegramChannelCheckResult;
           telegram: TelegramPublicConfig;
@@ -858,18 +866,29 @@ export const api = {
     >('/api/telegram/auth/phone/verify', {
       method: 'POST',
       body: JSON.stringify({ flowId, code }),
-    }),
+    });
+    if (res.status === 'authorized') {
+      if (res.token) setSessionToken(res.token);
+      addDeviceAccountId(res.account?.id);
+    }
+    return res;
+  },
 
-  verifyTelegram2FA: (flowId: string, password: string) =>
-    apiFetch<{
+  verifyTelegram2FA: async (flowId: string, password: string) => {
+    const res = await apiFetch<{
       status: 'authorized';
+      token?: string;
       account: TelegramAccountSummary;
       channelCheck: TelegramChannelCheckResult;
       telegram: TelegramPublicConfig;
     }>('/api/telegram/auth/2fa', {
       method: 'POST',
       body: JSON.stringify({ flowId, password }),
-    }),
+    });
+    if (res.token) setSessionToken(res.token);
+    addDeviceAccountId(res.account?.id);
+    return res;
+  },
 
   inspectTelegramChannels: () =>
     apiFetch<TelegramChannelCheckResult>('/api/telegram/channels/inspect'),

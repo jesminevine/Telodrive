@@ -196,12 +196,12 @@ function getClientDeviceInfo(platform?: TelegramClientPlatform): {
   appVersion: string;
 } {
   if (platform === 'android') {
-    return { deviceModel: 'TeloDrive Android', systemVersion: 'Android', appVersion: '1.0.3' };
+    return { deviceModel: 'TeloDrive Android', systemVersion: 'Android', appVersion: '1.0.4' };
   }
   if (platform === 'windows') {
-    return { deviceModel: 'TeloDrive Windows', systemVersion: 'Windows', appVersion: '1.0.3' };
+    return { deviceModel: 'TeloDrive Windows', systemVersion: 'Windows', appVersion: '1.0.4' };
   }
-  return { deviceModel: 'TeloDrive Web', systemVersion: 'Web Browser', appVersion: '1.0.3' };
+  return { deviceModel: 'TeloDrive Web', systemVersion: 'Web Browser', appVersion: '1.0.4' };
 }
 
 const NODE_DC_IPS: Record<number, string> = {

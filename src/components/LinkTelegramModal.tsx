@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -28,6 +28,7 @@ interface LinkTelegramModalProps {
     telegram: TelegramPublicConfig;
     items?: DriveItem[];
     stats?: AuthStatus['stats'];
+    accountChanged?: boolean;
   }) => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
@@ -105,7 +106,7 @@ export const LinkTelegramModal: React.FC<LinkTelegramModalProps> = ({
     setLinkedAccount(account);
     setChannelCheck(check);
     setSelectedExistingId(check.existingChannel?.id || check.matchingChannels[0]?.id);
-    onUpdated({ telegram: updatedTelegram });
+    onUpdated({ telegram: updatedTelegram, accountChanged: true });
 
     if ((check.status === 'auto_created' || check.status === 'selected') && check.activeChannel) {
       setStep('done');

@@ -10,8 +10,8 @@ export const DEFAULT_LAN_SERVER_URL = 'https://telodrive-backend-production-57c7
 export const LATEST_RELEASE_BASE = 'https://github.com/jesminevine/Telodrive/releases/latest/download';
 export const ANDROID_APK_DOWNLOAD_URL = `${LATEST_RELEASE_BASE}/app-release.apk`;
 export const WINDOWS_INSTALLER_DOWNLOAD_URL = `${LATEST_RELEASE_BASE}/TeloDrive-Setup.exe`;
-export const APP_VERSION = '1.0.3';
-export const APP_VERSION_CODE = 33;
+export const APP_VERSION = '1.0.4';
+export const APP_VERSION_CODE = 34;
 
 export function isRememberLoginEnabled(): boolean {
   try {

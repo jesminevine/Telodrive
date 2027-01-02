@@ -2,6 +2,10 @@
 
 Open-source, unlimited cloud storage powered by your own **Telegram** account — with a Google Drive–style interface across **Web / PWA**, **Windows**, and **Android**.
 
+<p>
+  <a href="https://www.producthunt.com/products/telodrive/reviews/new?utm_source=badge-product_review&utm_medium=badge&utm_source=badge-telodrive" target="_blank"><img src="https://api.producthunt.com/widgets/embed-image/v1/product_review.svg?product_id=1449091&theme=light" alt="TeloDrive - Store&#0032;and&#0032;share&#0032;files&#0032;online | Product Hunt" style="width: 250px; height: 54px;" width="250" height="54" /></a>
+</p>
+
 - **Live Web App:** https://telodrive.vercel.app
 - **Downloads (Windows `.exe` & Android `.apk`):** [GitHub Releases (Latest)](https://github.com/jesminevine/Telodrive/releases/latest)
 - **Source Code:** https://github.com/jesminevine/Telodrive

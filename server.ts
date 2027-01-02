@@ -721,35 +721,79 @@ function decryptChunkBuffer(payload: Buffer): Buffer {
   return Buffer.concat([decipher.update(data), decipher.final()]);
 }
 
-async function readChunkBytes(chunk: FileChunk): Promise<Buffer> {
+// Deduplicate concurrent Telegram chunk downloads so overlapping HTTP Range
+// requests from the browser video player never download the same chunk twice.
+const inFlightChunkDownloads = new Map<string, Promise<string>>();
+
+async function resolveCachedChunkFile(chunk: FileChunk): Promise<string | null> {
   if (chunk.localFile) {
     const filePath = safeChunkPath(chunk.localFile);
-    if (fs.existsSync(filePath)) {
-      const raw = await fs.promises.readFile(filePath);
-      return chunk.encrypted ? decryptChunkBuffer(raw) : raw;
-    }
+    if (fs.existsSync(filePath)) return filePath;
   }
-  // Chunks uploaded directly to Telegram (or recovered after a server restart)
-  // have no local file — download from the linked Telegram channel and cache it.
   if (chunk.telegramMessageId) {
+    const cachePath = safeChunkPath(`tg_${chunk.telegramMessageId}.chunk`);
+    if (fs.existsSync(cachePath)) return cachePath;
     const tg = getRawTelegramConfig();
     const mt = tg.mtproto;
     if (mt?.sessionString && mt?.activeChannel?.id) {
-      const cacheName = `tg_${chunk.telegramMessageId}.chunk`;
-      const cachePath = safeChunkPath(cacheName);
-      if (fs.existsSync(cachePath)) {
-        const cached = await fs.promises.readFile(cachePath);
-        return chunk.encrypted ? decryptChunkBuffer(cached) : cached;
+      const dlKey = `${mt.activeChannel.id}:${chunk.telegramMessageId}`;
+      let pending = inFlightChunkDownloads.get(dlKey);
+      if (!pending) {
+        pending = (async () => {
+          const raw = await downloadChunkViaMtproto(
+            mt,
+            mt.activeChannel!.id,
+            chunk.telegramMessageId!
+          );
+          try {
+            ensureDirs();
+            await fs.promises.writeFile(cachePath, raw);
+          } catch {
+            // Best-effort cache
+          }
+          return cachePath;
+        })().finally(() => {
+          inFlightChunkDownloads.delete(dlKey);
+        });
+        inFlightChunkDownloads.set(dlKey, pending);
       }
-      const raw = await downloadChunkViaMtproto(mt, mt.activeChannel.id, chunk.telegramMessageId);
-      try {
-        ensureDirs();
-        fs.writeFileSync(cachePath, raw);
-      } catch {
-        // Cache write is best-effort
-      }
-      return chunk.encrypted ? decryptChunkBuffer(raw) : raw;
+      return pending;
     }
+  }
+  return null;
+}
+
+function pipeFileSlice(
+  filePath: string,
+  start: number,
+  end: number,
+  res: Response
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(filePath, {
+      start,
+      end,
+      highWaterMark: 256 * 1024,
+    });
+    const onClose = () => stream.destroy();
+    res.once('close', onClose);
+    stream.on('error', (err) => {
+      res.removeListener('close', onClose);
+      reject(err);
+    });
+    stream.on('end', () => {
+      res.removeListener('close', onClose);
+      resolve();
+    });
+    stream.pipe(res, { end: false });
+  });
+}
+
+async function readChunkBytes(chunk: FileChunk): Promise<Buffer> {
+  const filePath = await resolveCachedChunkFile(chunk);
+  if (filePath && fs.existsSync(filePath)) {
+    const raw = await fs.promises.readFile(filePath);
+    return chunk.encrypted ? decryptChunkBuffer(raw) : raw;
   }
   throw new Error(`Missing storage data for chunk ${chunk.index}`);
 }
@@ -761,6 +805,7 @@ async function streamItemWithRange(item: DriveItem, req: Request, res: Response,
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', item.mimeType || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
   res.setHeader('X-TeleDrive-Chunks', String(item.chunks.length));
   res.setHeader(
     'Content-Disposition',
@@ -824,8 +869,18 @@ async function streamItemWithRange(item: DriveItem, req: Request, res: Response,
 
   try {
     for (const entry of slices) {
+      if (res.writableEnded || res.destroyed) break;
       const chunkMeta = item.chunks.find((c) => c.index === entry.chunk.index);
       if (!chunkMeta) throw new Error(`Chunk ${entry.chunk.index} missing`);
+
+      if (!chunkMeta.encrypted) {
+        const cachedFile = await resolveCachedChunkFile(chunkMeta);
+        if (cachedFile && fs.existsSync(cachedFile)) {
+          await pipeFileSlice(cachedFile, entry.sliceStart, entry.sliceEnd, res);
+          continue;
+        }
+      }
+
       const fullChunk = await readChunkBytes(chunkMeta);
       const portion = fullChunk.subarray(entry.sliceStart, entry.sliceEnd + 1);
       if (!res.writableEnded) {
@@ -835,11 +890,11 @@ async function streamItemWithRange(item: DriveItem, req: Request, res: Response,
         }
       }
     }
-    res.end();
+    if (!res.writableEnded) res.end();
   } catch (err) {
     if (!res.headersSent) {
       res.status(500).json({ error: (err as Error).message });
-    } else {
+    } else if (!res.writableEnded) {
       res.end();
     }
   }
@@ -1741,11 +1796,16 @@ async function startServer(): Promise<void> {
           nextActive,
           Boolean(nextActive?.id)
         );
-        res.json({
-          status: 'authorized',
-          account: result.account,
-          channelCheck: result.channelCheck,
-          telegram: getPublicTelegramConfig(),
+        const nextAccountId = String(result.account.id);
+        const token = issueSessionToken(nextAccountId);
+        requestAccountStore.run({ accountId: nextAccountId }, () => {
+          res.json({
+            status: 'authorized',
+            token,
+            account: result.account,
+            channelCheck: result.channelCheck,
+            telegram: getPublicTelegramConfig(),
+          });
         });
         return;
       }
@@ -1819,11 +1879,16 @@ async function startServer(): Promise<void> {
           nextActive,
           Boolean(nextActive?.id)
         );
-        res.json({
-          status: 'authorized',
-          account: result.account,
-          channelCheck: result.channelCheck,
-          telegram: getPublicTelegramConfig(),
+        const nextAccountId = String(result.account.id);
+        const token = issueSessionToken(nextAccountId);
+        requestAccountStore.run({ accountId: nextAccountId }, () => {
+          res.json({
+            status: 'authorized',
+            token,
+            account: result.account,
+            channelCheck: result.channelCheck,
+            telegram: getPublicTelegramConfig(),
+          });
         });
         return;
       }
@@ -1859,11 +1924,16 @@ async function startServer(): Promise<void> {
         nextActive,
         Boolean(nextActive?.id)
       );
-      res.json({
-        status: 'authorized',
-        account: result.account,
-        channelCheck: result.channelCheck,
-        telegram: getPublicTelegramConfig(),
+      const nextAccountId = String(result.account.id);
+      const token = issueSessionToken(nextAccountId);
+      requestAccountStore.run({ accountId: nextAccountId }, () => {
+        res.json({
+          status: 'authorized',
+          token,
+          account: result.account,
+          channelCheck: result.channelCheck,
+          telegram: getPublicTelegramConfig(),
+        });
       });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -1895,13 +1965,28 @@ async function startServer(): Promise<void> {
       });
 
       const disk = readJson<StoredTelegramConfig>(TG_PATH, {});
-      writeJsonAtomic(TG_PATH, {
-        ...disk,
-        mtproto: {
-          ...(disk.mtproto || {}),
+      const reqAccountId = getRequestAccountId();
+      const updatedSaved = { ...(disk.savedAccounts || {}) };
+      if (reqAccountId && updatedSaved[reqAccountId]) {
+        updatedSaved[reqAccountId] = {
+          ...updatedSaved[reqAccountId],
           activeChannel: chosen,
           channelChoiceResolved: true,
-        },
+        };
+      }
+      const isPrimaryActive =
+        !reqAccountId ||
+        (disk.mtproto?.account?.id && String(disk.mtproto.account.id) === String(reqAccountId));
+      writeJsonAtomic(TG_PATH, {
+        ...disk,
+        savedAccounts: updatedSaved,
+        mtproto: isPrimaryActive
+          ? {
+              ...(disk.mtproto || {}),
+              activeChannel: chosen,
+              channelChoiceResolved: true,
+            }
+          : disk.mtproto,
       });
       fs.chmodSync(TG_PATH, 0o600);
 
